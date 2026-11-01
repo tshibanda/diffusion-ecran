@@ -207,10 +207,11 @@ function syncRelayAudio() {
   relayAudioKey = key;
   const relay = relayWindow.webContents;
 
-  // Son d'une fenêtre : capturé par l'application elle-même (son-fenetre.js).
+  // Son d'une fenêtre (son-fenetre.js) ou d'un fichier (copié par la page de
+  // projection, sans toucher au son des haut-parleurs) : reçu en PCM.
   windowAudioError = null;
+  relay.send("relay:pcm-mode", mode === "window" || mode === "file");
   if (mode === "window") {
-    relay.send("relay:pcm-mode", true);
     sonFenetre.start(hwnd, {
       onData: (chunk) => {
         if (relayWindow && !relayWindow.isDestroyed()) relayWindow.webContents.send("relay:pcm", chunk);
@@ -222,11 +223,10 @@ function syncRelayAudio() {
     });
   } else {
     sonFenetre.stop();
-    relay.send("relay:pcm-mode", false);
   }
 
-  // Son d'un fichier ou de l'ordinateur : via la capture de Chromium.
-  const display = mode === "file" || mode === "system";
+  // Son de l'ordinateur (écran entier) : via la capture de Chromium.
+  const display = mode === "system";
   pendingAudio = display ? { mode, frame } : null;
   // getDisplayMedia demande un « geste utilisateur » : d'où le second argument.
   relay.executeJavaScript(`window.__relayAudio && window.__relayAudio(${display})`, true).catch(() => {});
@@ -702,9 +702,21 @@ ipcMain.on("media:state", (event, state) => {
   if (projectorWindow && event.sender === projectorWindow.webContents) sendToControl("media-state", state);
 });
 
+// Son du fichier diffusé, copié par la page de projection (voir media/player.js).
+ipcMain.on("player:pcm", (event, buffer) => {
+  if (!projectorWindow || event.sender !== projectorWindow.webContents) return;
+  if (!relayWindow || relayWindow.isDestroyed() || !relayAudioKey || !relayAudioKey.startsWith("file:")) return;
+  relayWindow.webContents.send("relay:pcm", Buffer.from(buffer));
+});
+
 ipcMain.on("media:error", (event, message) => {
   if (!projectorWindow || event.sender !== projectorWindow.webContents) return;
-  sendToControl("notice", `Impossible de lire ce fichier : ${message}`);
+  // « son: … » : l'image passe, seul le son pose problème.
+  const text = String(message);
+  sendToControl(
+    "notice",
+    text.startsWith("son:") ? `Son : ${text.slice(4).trim()}` : `Impossible de lire ce fichier : ${text}`
+  );
 });
 
 ipcMain.handle("projection:stop", () => {

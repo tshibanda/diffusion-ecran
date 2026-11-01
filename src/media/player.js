@@ -122,6 +122,50 @@ async function goTo(i) {
   }
 }
 
+// --- Son pour le flux OBS ------------------------------------------------------------
+// Le son de la vidéo passe par un routeur audio qui l'envoie à la fois aux
+// haut-parleurs et, en copie, au flux OBS. (La copie par captureStream()
+// devient muette après une pause ou un saut dans la vidéo.)
+let audioCtx = null;
+let routed = false;
+
+async function tapAudio() {
+  if (routed) {
+    audioCtx.resume().catch(() => {});
+    return;
+  }
+  if (!audioCtx) {
+    audioCtx = new AudioContext({ sampleRate: 48000 });
+    await audioCtx.audioWorklet.addModule("tap-worklet.js");
+  }
+  await audioCtx.resume().catch(() => {});
+  // Sécurité : on ne détourne le son de la vidéo que si le routeur tourne,
+  // sinon les haut-parleurs resteraient muets.
+  if (audioCtx.state !== "running" || routed) return;
+  routed = true;
+  const source = audioCtx.createMediaElementSource(video);
+  source.connect(audioCtx.destination); // haut-parleurs
+  const tap = new AudioWorkletNode(audioCtx, "pcm-tap", { channelCount: 2, channelCountMode: "explicit" });
+  tap.port.onmessage = (event) => api.sendPlayerPcm(event.data);
+  source.connect(tap);
+  // La copie ne produit rien sur les haut-parleurs : sortie à volume nul.
+  const sink = audioCtx.createGain();
+  sink.gain.value = 0;
+  tap.connect(sink).connect(audioCtx.destination);
+}
+
+// Piste son illisible (AC-3, DTS…) : l'image passe mais en silence ; on le signale.
+function checkAudioDecoded(mine) {
+  setTimeout(() => {
+    if (mine !== token || !file || video.paused || video.currentTime < 1) return;
+    if ((video.webkitAudioDecodedByteCount || 0) === 0) {
+      api.reportMediaError(
+        "son: aucun son lisible dans ce fichier (piste son absente, ou format non pris en charge comme AC-3 ou DTS : convertissez le son en AAC)."
+      );
+    }
+  }, 2500);
+}
+
 // --- Chargement d'un fichier -------------------------------------------------------
 
 async function load(live) {
@@ -140,10 +184,14 @@ async function load(live) {
   try {
     if (file.type === "video" || file.type === "audio") {
       video.loop = false;
+      video.muted = false;
+      video.volume = 1;
       video.src = file.url;
       // Un son seul : écran noir.
       showOnly(file.type === "video" ? video : null);
       await video.play();
+      tapAudio().catch(() => {});
+      checkAudioDecoded(mine);
     } else if (file.type === "image") {
       image.src = file.url;
       showOnly(image);

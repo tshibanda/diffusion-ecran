@@ -57,6 +57,7 @@ contextBridge.exposeInMainWorld("diffusion", {
 
   // Fenêtre de projection (fichiers)
   readSlidesPdf: () => ipcRenderer.invoke("files:read-slides-pdf"),
+  sendPlayerPcm: (buffer) => ipcRenderer.send("player:pcm", buffer),
   sendMediaState: (state) => ipcRenderer.send("media:state", state),
   reportMediaError: (message) => ipcRenderer.send("media:error", message),
   onMediaCommand: (cb) => subscribe("media:command", cb),
