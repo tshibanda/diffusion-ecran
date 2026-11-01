@@ -150,8 +150,8 @@ const obs = createObsServer({
     syncRelayAudio();
     sendToControl("obs", obsInfo());
   },
-  onDirectClient: () => {
-    if (relayWindow && !relayWindow.isDestroyed()) relayWindow.webContents.send("relay:keyframe");
+  onDirectClient: (variant) => {
+    if (relayWindow && !relayWindow.isDestroyed()) relayWindow.webContents.send("relay:keyframe", variant);
   },
   onWebmClient: (id, start, format) => {
     if (relayWindow && !relayWindow.isDestroyed()) {
@@ -172,6 +172,7 @@ function obsInfo() {
   return {
     urls: obs.urls(),
     clients: obs.clientCount(),
+    viewers: obs.viewers(),
     audio: obsAudioEnabled(),
     audioSource: relayAudioSource(),
     audioError: windowAudioError,
@@ -316,6 +317,11 @@ function createRelayWindow() {
 
 ipcMain.on("relay:frame", (event, frame) => {
   if (relayWindow && event.sender === relayWindow.webContents) obs.pushFrame(Buffer.from(frame));
+});
+
+// Régularité du flux (images par seconde, plus grand écart entre deux images).
+ipcMain.on("relay:stats", (event, stats) => {
+  if (relayWindow && event.sender === relayWindow.webContents) sendToControl("obs-stats", stats);
 });
 
 ipcMain.on("relay:direct", (event, message) => {

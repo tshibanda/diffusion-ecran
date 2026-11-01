@@ -50,8 +50,9 @@ function directMessage(kind, key, timestamp, payload) {
 function createObsServer({ onClientsChanged, onWebmClient, onDirectClient }) {
   const clients = new Set(); // flux MJPEG
   const webmClients = new Map(); // id -> réponse HTTP
-  const directClients = new Set(); // { res, waitingKey }
-  const directConfig = {}; // dernières configurations vidéo et son
+  const directClients = new Set(); // { res, waitingKey, variant }
+  // Dernières configurations : vidéo par version (« main » ou « vp8 ») et son.
+  const directConfig = { video: {}, audio: null };
   const tsClients = new Set(); // { res, waitingKey }
   const ts = createTsMuxer();
   let directVideoCodec = null;
@@ -60,11 +61,23 @@ function createObsServer({ onClientsChanged, onWebmClient, onDirectClient }) {
   let port = null;
 
   // Le flux MPEG-TS utilise les mêmes encodeurs que le flux direct.
+  const directCount = (variant) => [...directClients].filter((c) => c.variant === variant).length;
   const counts = () => ({
     mjpeg: clients.size,
     webm: webmClients.size,
-    direct: directClients.size + tsClients.size,
+    direct: directCount("main") + tsClients.size,
+    directVp8: directCount("vp8"),
   });
+
+  // Mode de lecture de chaque client OBS (affiché dans la régie).
+  function viewers() {
+    const list = [];
+    for (const c of directClients) list.push(c.variant === "vp8" ? "page-vp8" : "page-direct");
+    for (let i = 0; i < tsClients.size; i++) list.push("ts");
+    for (let i = 0; i < webmClients.size; i++) list.push("mp4");
+    for (let i = 0; i < clients.size; i++) list.push("mjpeg");
+    return list;
+  }
   const notify = () => onClientsChanged(counts());
 
   const server = http.createServer((req, res) => {
@@ -91,17 +104,17 @@ function createObsServer({ onClientsChanged, onWebmClient, onDirectClient }) {
     }
     if (url.pathname === "/direct") {
       res.writeHead(200, { "Content-Type": "application/octet-stream", ...NO_CACHE, Connection: "close" });
-      const client = { res, waitingKey: true };
-      for (const kind of ["video-config", "audio-config"]) {
-        if (directConfig[kind]) res.write(directConfig[kind]);
-      }
+      const variant = url.searchParams.get("variant") === "vp8" ? "vp8" : "main";
+      const client = { res, waitingKey: true, variant };
+      if (directConfig.video[variant]) res.write(directConfig.video[variant]);
+      if (directConfig.audio) res.write(directConfig.audio);
       directClients.add(client);
       req.on("close", () => {
         directClients.delete(client);
         notify();
       });
       notify();
-      onDirectClient();
+      onDirectClient(variant);
       return;
     }
     if (url.pathname === "/live.ts") {
@@ -113,7 +126,7 @@ function createObsServer({ onClientsChanged, onWebmClient, onDirectClient }) {
         notify();
       });
       notify();
-      onDirectClient();
+      onDirectClient("main");
       return;
     }
     if (url.pathname === "/live.mp4" || url.pathname === "/live.webm") {
@@ -176,13 +189,16 @@ function createObsServer({ onClientsChanged, onWebmClient, onDirectClient }) {
   }
 
   // Message du flux direct (voir obs/relay.js : sendDirect).
-  function pushDirect({ kind, key, timestamp, data, config }) {
-    if (kind === "video-config") directVideoCodec = config.codec;
-    if (tsClients.size) pushTs(kind, key, timestamp, data);
+  function pushDirect({ kind, variant = "main", key, timestamp, data, config }) {
+    // Le flux MPEG-TS suit la version « main » (et le son).
+    if (kind === "video-config" && variant === "main") directVideoCodec = config.codec;
+    if (tsClients.size && (kind.startsWith("audio") || variant === "main")) pushTs(kind, key, timestamp, data);
     if (kind === "video-config" || kind === "audio-config") {
       const message = directMessage(kind, false, 0, Buffer.from(JSON.stringify(config)));
-      directConfig[kind] = message;
+      if (kind === "audio-config") directConfig.audio = message;
+      else directConfig.video[variant] = message;
       for (const client of directClients) {
+        if (kind === "video-config" && client.variant !== variant) continue;
         client.res.write(message);
         if (kind === "video-config") client.waitingKey = true;
       }
@@ -190,6 +206,7 @@ function createObsServer({ onClientsChanged, onWebmClient, onDirectClient }) {
     }
     const message = directMessage(kind, key, timestamp, Buffer.from(data));
     for (const client of directClients) {
+      if (kind === "video" && client.variant !== variant) continue;
       // On commence (et on reprend après un retard) par une image clé ; le son
       // ne part qu'une fois l'image lancée.
       if (client.waitingKey) {
@@ -198,7 +215,7 @@ function createObsServer({ onClientsChanged, onWebmClient, onDirectClient }) {
       }
       if (client.res.writableLength > DIRECT_MAX_PENDING) {
         client.waitingKey = true;
-        onDirectClient();
+        onDirectClient(client.variant);
         continue;
       }
       client.res.write(message);
@@ -222,7 +239,7 @@ function createObsServer({ onClientsChanged, onWebmClient, onDirectClient }) {
       }
       if (client.res.writableLength > DIRECT_MAX_PENDING) {
         client.waitingKey = true;
-        onDirectClient();
+        onDirectClient("main");
         continue;
       }
       if (!packets) packets = kind === "video" ? ts.video(timestamp, data, key) : ts.audio(timestamp, data);
@@ -259,6 +276,7 @@ function createObsServer({ onClientsChanged, onWebmClient, onDirectClient }) {
           }
         : null,
     counts,
+    viewers,
     // Coupe les flux WebM : les clients se reconnectent (nouvelle qualité).
     dropWebmClients: () => {
       for (const res of webmClients.values()) res.end();

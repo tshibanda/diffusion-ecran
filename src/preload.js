@@ -49,6 +49,8 @@ contextBridge.exposeInMainWorld("diffusion", {
   onRelayPcmMode: (cb) => subscribe("relay:pcm-mode", cb),
   onRelayPcm: (cb) => subscribe("relay:pcm", cb),
   sendDirect: (message) => ipcRenderer.send("relay:direct", message),
+  sendRelayStats: (stats) => ipcRenderer.send("relay:stats", stats),
+  onObsStats: (cb) => subscribe("obs-stats", cb),
   onRelayKeyframe: (cb) => subscribe("relay:keyframe", cb),
   setObsQuality: (height) => ipcRenderer.invoke("settings:obs-quality", height),
   setObsAudio: (value) => ipcRenderer.invoke("settings:obs-audio", value),

@@ -190,8 +190,23 @@
             if (!settled) resolve(ok);
             settled = true;
           };
-          const mode = new URLSearchParams(location.search).get("mode");
-          if (mode === "mse" || !("VideoDecoder" in window) || !("AudioDecoder" in window)) return settle(false);
+          const params = new URLSearchParams(location.search);
+          if (params.get("mode") === "mse" || !("VideoDecoder" in window) || !("AudioDecoder" in window)) {
+            return settle(false);
+          }
+          // Version de l'image selon ce que ce navigateur sait décoder : H.264
+          // (Chrome…) ou VP8 (certaines versions du navigateur intégré d'OBS ne
+          // décodent pas le H.264).
+          const canDecode = (codec) =>
+            VideoDecoder.isConfigSupported({ codec, codedWidth: 1920, codedHeight: 1080 })
+              .then((r) => r.supported)
+              .catch(() => false);
+          let variant = params.get("variant");
+          if (variant !== "main" && variant !== "vp8") {
+            variant = (await canDecode("avc1.64002A")) ? "main" : (await canDecode("vp8")) ? "vp8" : null;
+          }
+          if (!variant) return settle(false);
+          window.diffusionStats.variant = variant;
 
           const canvas = document.getElementById("canvas");
           const ctx = canvas.getContext("2d", { alpha: false });
@@ -260,9 +275,22 @@
               optimizeForLatency: true,
             };
             const support = await VideoDecoder.isConfigSupported(decoderConfig).catch(() => null);
-            if (!support || !support.supported) throw new Error("format non pris en charge");
+            if (!support || !support.supported) {
+              // Format reçu illisible ici : on redemande l'image en VP8.
+              if (variant !== "vp8") location.search = "?variant=vp8";
+              throw new Error("format non pris en charge");
+            }
+            window.diffusionStats.codec = config.codec;
             if (decoder && decoder.state !== "closed") decoder.close();
-            decoder = new VideoDecoder({ output: onFrame, error: () => (waitKey = true) });
+            decoder = new VideoDecoder({
+              output: onFrame,
+              error: () => {
+                // Décodeur en échec (H.264 annoncé mais pas réellement lisible) : VP8.
+                window.diffusionStats.decodeErrors = (window.diffusionStats.decodeErrors || 0) + 1;
+                if (variant === "main" && window.diffusionStats.drawn === 0) location.search = "?variant=vp8";
+                waitKey = true;
+              },
+            });
             decoder.configure(decoderConfig);
             canvas.width = config.width;
             canvas.height = config.height;
@@ -330,7 +358,7 @@
           }
 
           try {
-            const response = await fetch("/direct", { cache: "no-store" });
+            const response = await fetch(`/direct?variant=${variant}`, { cache: "no-store" });
             const reader = response.body.getReader();
             let pending = new Uint8Array(0);
             for (;;) {
@@ -360,6 +388,20 @@
           settle(true);
           streamEnded = true;
         });
+      }
+
+      // Diagnostic à l'écran : http://127.0.0.1:8765/?diag=1
+      if (new URLSearchParams(location.search).get("diag")) {
+        const box = document.createElement("div");
+        box.style.cssText =
+          "position:fixed;left:8px;top:8px;z-index:9;font:14px monospace;color:#fff;background:rgba(0,0,0,.7);padding:6px 10px;border-radius:6px";
+        document.body.appendChild(box);
+        let lastDrawn = 0;
+        setInterval(() => {
+          const st = window.diffusionStats;
+          box.textContent = `mode ${st.mode} · ${st.codec || st.variant || "?"} · ${st.drawn - lastDrawn} i/s · retards ${st.late} · réserve ${st.delay} ms`;
+          lastDrawn = st.drawn;
+        }, 1000);
       }
 
       startDirect().then((ok) => {

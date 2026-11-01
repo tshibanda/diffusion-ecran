@@ -9,7 +9,6 @@ const canvas = document.getElementById("canvas");
 const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
 
 const FPS = 60;
-const FRAME_MS = 1000 / FPS;
 const IDLE_INTERVAL_MS = 1000; // MJPEG seul, rien à diffuser : une image par seconde
 const JPEG_QUALITY = 0.9;
 const TIMESLICE_MS = 100;
@@ -26,8 +25,8 @@ const FORMATS = {
 };
 
 let source = null; // { sourceId, fit, crop } ou null
-let clients = { mjpeg: 0, webm: 0, direct: 0 };
-const totalClients = () => clients.mjpeg + clients.webm + clients.direct;
+let clients = { mjpeg: 0, webm: 0, direct: 0, directVp8: 0 };
+const totalClients = () => clients.mjpeg + clients.webm + clients.direct + clients.directVp8;
 
 ctx.imageSmoothingEnabled = true;
 ctx.imageSmoothingQuality = "high";
@@ -41,6 +40,8 @@ let captureKey = null;
 let token = 0;
 let latest = null; // dernière image reçue (VideoFrame)
 let latestIsNew = false;
+// Écart entre l'horloge de la capture et celle du flux (performance.now, µs).
+let sourceOffset = null;
 
 function setLatest(frame) {
   if (latest) latest.close();
@@ -50,6 +51,7 @@ function setLatest(frame) {
 
 function stopCapture() {
   token++;
+  sourceOffset = null;
   window.stopStream(stream);
   stream = null;
   captureKey = null;
@@ -89,6 +91,7 @@ async function syncCapture() {
         break;
       }
       setLatest(value);
+      onSourceFrame();
     }
   } catch {
     if (mine === token) captureKey = null;
@@ -152,18 +155,6 @@ videoTrack.contentHint = "motion";
 const videoWriter = videoTrack.writable.getWriter();
 let writing = false;
 
-// Horodatage sur une grille régulière de 60 i/s (et non l'heure exacte de
-// production, irrégulière dans une fenêtre cachée) : le mouvement reste fluide.
-let gridStart = null;
-let lastSlot = -1;
-
-function gridTimestamp(now) {
-  if (gridStart === null) gridStart = now;
-  const slot = Math.max(lastSlot + 1, Math.round((now - gridStart) / FRAME_MS));
-  lastSlot = slot;
-  return Math.round((gridStart + slot * FRAME_MS) * 1000);
-}
-
 function pushVideoFrame(timestamp) {
   if (writing) return; // l'image précédente n'est pas encore prise : on saute
   writing = true;
@@ -174,42 +165,85 @@ function pushVideoFrame(timestamp) {
     .finally(() => (writing = false));
 }
 
-// --- Cadence : 60 images par seconde, régulières ---------------------------------
+// --- Cadence : celle de la source, image par image -------------------------------
+// Chaque image capturée est envoyée dès son arrivée, avec son horodatage réel
+// (celui de son affichage par le système) : le rythme d'origine est conservé
+// tel quel. (Un recalage sur une grille fixe transformait les petites
+// variations d'arrivée en saccades : 17, 33 ou 50 ms au lieu de 33 ms.)
 
-let running = false;
-
-// Image immobile : renvoyée quand même de temps en temps pour que le flux
-// continue (sans dupliquer inutilement chaque image, ce qui doublerait le
-// travail d'encodage et de décodage pour une source à 30 i/s).
+// Image immobile : renvoyée de temps en temps pour que le flux continue.
 const REPEAT_MS = 100;
+const IDLE_TICK_MS = 20;
+let lastOutTs = 0; // dernier horodatage envoyé (µs, horloge du flux)
+let lastEmitWall = -Infinity;
 
-async function loop() {
-  if (running) return;
-  running = true;
-  let next = performance.now();
-  let lastPushed = -Infinity;
-  while (totalClients() > 0) {
-    const now = performance.now();
-    // Une nouvelle image est envoyée dès qu'elle arrive (jusqu'à 60 i/s).
-    const fresh = latestIsNew;
-    if (fresh || !latest) {
-      draw();
-      latestIsNew = false;
-    }
-    if (fresh || now - lastPushed >= REPEAT_MS) {
-      const timestamp = gridTimestamp(now);
-      if (clients.webm > 0) pushVideoFrame(timestamp);
-      if (clients.direct > 0) encodeDirect(timestamp);
-      if (clients.mjpeg > 0) pushJpeg(now);
-      lastPushed = now;
-    }
-    next += FRAME_MS;
-    // En retard (ordinateur chargé) : on repart de maintenant sans rattraper.
-    if (next < performance.now()) next = performance.now() + FRAME_MS;
-    await new Promise((resolve) => setTimeout(resolve, Math.max(0, next - performance.now())));
-  }
-  running = false;
+function emit(timestamp, now) {
+  // Toujours croissant (au moins 1 ms d'écart), même après un changement de source.
+  const ts = Math.max(timestamp, lastOutTs + 1000);
+  lastOutTs = ts;
+  lastEmitWall = now;
+  recordStats(now);
+  if (clients.webm > 0) pushVideoFrame(ts);
+  if (clients.direct + clients.directVp8 > 0) encodeDirect(ts);
+  if (clients.mjpeg > 0) pushJpeg(now);
 }
+
+function onSourceFrame() {
+  if (totalClients() === 0 || !latest) return;
+  const now = performance.now();
+  if (sourceOffset === null) sourceOffset = now * 1000 - latest.timestamp;
+  draw();
+  latestIsNew = false;
+  emit(latest.timestamp + sourceOffset, now);
+}
+
+let idleTimer = null;
+
+function idleTick() {
+  if (totalClients() === 0) {
+    clearInterval(idleTimer);
+    idleTimer = null;
+    return;
+  }
+  const now = performance.now();
+  // Cadrage ou zone changés sans nouvelle image : on redessine tout de suite.
+  const relayout = latestIsNew && latest;
+  if (!relayout && now - lastEmitWall < REPEAT_MS) return;
+  draw();
+  latestIsNew = false;
+  // Même horloge que les images capturées (performance.now) : pas de saut
+  // d'horodatage quand la première vraie image arrive.
+  const elapsed = Number.isFinite(lastEmitWall) ? Math.min(now - lastEmitWall, 1000) : 0;
+  emit(lastOutTs ? lastOutTs + elapsed * 1000 : now * 1000, now);
+}
+
+function loop() {
+  if (!idleTimer) idleTimer = setInterval(idleTick, IDLE_TICK_MS);
+}
+
+// --- Régularité du flux (affichée dans la régie) ------------------------------------
+
+let statFrames = 0;
+let statMaxGap = 0;
+let statLast = null;
+let statSince = performance.now();
+
+function recordStats(now) {
+  if (statLast !== null) statMaxGap = Math.max(statMaxGap, now - statLast);
+  statLast = now;
+  statFrames++;
+}
+
+setInterval(() => {
+  const now = performance.now();
+  const seconds = (now - statSince) / 1000;
+  if (totalClients() > 0) {
+    api.sendRelayStats({ fps: Math.round(statFrames / seconds), maxGapMs: Math.round(statMaxGap) });
+  }
+  statFrames = 0;
+  statMaxGap = 0;
+  statSince = now;
+}, 2000);
 
 // --- Son ---------------------------------------------------------------------------
 // Toujours une piste son (silencieuse si besoin) : changer de source sonore ne
@@ -335,16 +369,26 @@ function stopRecorder(id) {
 // (MSE), qui fait sauter des images en direct. Le son suit le même chemin (Opus).
 
 const DIRECT_KEYFRAME_MS = 2000;
-let videoEncoder = null;
-let videoEncoderSize = null;
-let needKeyframe = true;
-let lastKeyframe = 0;
+// Deux versions possibles de l'image :
+//  - « main » : H.264 si possible (encodé par la carte graphique), sinon VP8 ;
+//    c'est aussi celle du flux MPEG-TS ;
+//  - « vp8 » : pour un navigateur qui ne sait pas décoder le H.264 (c'est le
+//    cas de certaines versions du navigateur intégré d'OBS).
+// Chacune n'est encodée que si un client la demande.
+const VARIANT_CODECS = { main: ["avc1.64002A", "vp8"], vp8: ["vp8"] };
+const variants = {
+  main: { encoder: null, size: null, needKey: true, lastKey: 0, starting: null },
+  vp8: { encoder: null, size: null, needKey: true, lastKey: 0, starting: null },
+};
+const activeVariants = () =>
+  ["main", "vp8"].filter((v) => (v === "main" ? clients.direct : clients.directVp8) > 0);
 
-async function ensureVideoEncoder() {
+async function ensureVideoEncoder(name) {
+  const state = variants[name];
   const size = `${canvas.width}x${canvas.height}`;
-  if (videoEncoder && videoEncoder.state === "configured" && videoEncoderSize === size) return;
-  if (videoEncoder && videoEncoder.state !== "closed") videoEncoder.close();
-  videoEncoder = null;
+  if (state.encoder && state.encoder.state === "configured" && state.size === size) return;
+  if (state.encoder && state.encoder.state !== "closed") state.encoder.close();
+  state.encoder = null;
   const base = {
     width: canvas.width,
     height: canvas.height,
@@ -352,12 +396,9 @@ async function ensureVideoEncoder() {
     framerate: FPS,
     latencyMode: "realtime",
   };
-  const candidates = [
-    { ...base, codec: "avc1.64002A", avc: { format: "annexb" } },
-    { ...base, codec: "vp8" },
-  ];
   let config = null;
-  for (const candidate of candidates) {
+  for (const codec of VARIANT_CODECS[name]) {
+    const candidate = codec.startsWith("avc1") ? { ...base, codec, avc: { format: "annexb" } } : { ...base, codec };
     try {
       if ((await VideoEncoder.isConfigSupported(candidate)).supported) {
         config = candidate;
@@ -369,43 +410,59 @@ async function ensureVideoEncoder() {
   }
   if (!config) return;
   const encoder = new VideoEncoder({
-    output: (chunk) => sendDirectChunk("video", chunk),
+    output: (chunk) => sendDirectChunk("video", chunk, name),
     error: () => {
-      if (videoEncoder === encoder) videoEncoder = null;
+      if (state.encoder === encoder) state.encoder = null;
     },
   });
   encoder.configure(config);
-  videoEncoder = encoder;
-  videoEncoderSize = size;
-  needKeyframe = true;
-  api.sendDirect({ kind: "video-config", config: { codec: config.codec, width: config.width, height: config.height } });
+  state.encoder = encoder;
+  state.size = size;
+  state.needKey = true;
+  api.sendDirect({
+    kind: "video-config",
+    variant: name,
+    config: { codec: config.codec, width: config.width, height: config.height },
+  });
 }
 
-let encoderStarting = null;
 function encodeDirect(timestamp) {
-  const sizeChanged = videoEncoderSize !== `${canvas.width}x${canvas.height}`;
-  if (!videoEncoder || videoEncoder.state !== "configured" || sizeChanged) {
-    if (!encoderStarting) encoderStarting = ensureVideoEncoder().finally(() => (encoderStarting = null));
-    return;
-  }
-  // Encodeur en retard : on saute l'image plutôt que d'accumuler du retard.
-  if (videoEncoder.encodeQueueSize > 2) return;
+  const names = activeVariants();
+  if (!names.length) return;
+  let frame = null;
   const now = performance.now();
-  const keyFrame = needKeyframe || now - lastKeyframe >= DIRECT_KEYFRAME_MS;
-  if (keyFrame) {
-    needKeyframe = false;
-    lastKeyframe = now;
+  for (const name of names) {
+    const state = variants[name];
+    const sizeChanged = state.size !== `${canvas.width}x${canvas.height}`;
+    if (!state.encoder || state.encoder.state !== "configured" || sizeChanged) {
+      if (!state.starting) state.starting = ensureVideoEncoder(name).finally(() => (state.starting = null));
+      continue;
+    }
+    // Encodeur en retard : on saute l'image plutôt que d'accumuler du retard.
+    if (state.encoder.encodeQueueSize > 2) continue;
+    const keyFrame = state.needKey || now - state.lastKey >= DIRECT_KEYFRAME_MS;
+    if (keyFrame) {
+      state.needKey = false;
+      state.lastKey = now;
+    }
+    if (!frame) frame = new VideoFrame(canvas, { timestamp });
+    state.encoder.encode(frame, { keyFrame });
   }
-  const frame = new VideoFrame(canvas, { timestamp });
-  videoEncoder.encode(frame, { keyFrame });
-  frame.close();
+  if (frame) frame.close();
+}
+
+function closeVariant(name) {
+  const state = variants[name];
+  if (state.encoder && state.encoder.state !== "closed") state.encoder.close();
+  state.encoder = null;
+  state.size = null;
 }
 
 // Le son et l'image doivent partager la même horloge (celle de l'image :
 // performance.now, en µs) pour rester synchronisés dans le flux MPEG-TS.
 let audioClockOffset = null;
 
-function sendDirectChunk(kind, chunk) {
+function sendDirectChunk(kind, chunk, variant) {
   const data = new Uint8Array(chunk.byteLength);
   chunk.copyTo(data);
   let timestamp = chunk.timestamp;
@@ -413,7 +470,7 @@ function sendDirectChunk(kind, chunk) {
     if (audioClockOffset === null) audioClockOffset = performance.now() * 1000 - chunk.timestamp;
     timestamp += audioClockOffset;
   }
-  api.sendDirect({ kind, key: chunk.type === "key", timestamp, data });
+  api.sendDirect({ kind, variant, key: chunk.type === "key", timestamp, data });
 }
 
 let audioEncoder = null;
@@ -447,12 +504,14 @@ function stopDirect() {
   audioClockOffset = null;
   if (audioEncoder && audioEncoder.state !== "closed") audioEncoder.close();
   audioEncoder = null;
-  if (videoEncoder && videoEncoder.state !== "closed") videoEncoder.close();
-  videoEncoder = null;
+  closeVariant("main");
+  closeVariant("vp8");
 }
 
 // Nouveau client OBS : il doit commencer par une image clé.
-api.onRelayKeyframe(() => (needKeyframe = true));
+api.onRelayKeyframe((variant) => {
+  for (const name of variant ? [variant] : ["main", "vp8"]) variants[name].needKey = true;
+});
 
 // --- Messages de l'application --------------------------------------------------------
 
@@ -476,10 +535,11 @@ api.onRelaySource((next) => {
 });
 
 api.onRelayClients((count) => {
-  clients = { mjpeg: 0, webm: 0, direct: 0, ...count };
-  if (clients.direct > 0) {
+  clients = { mjpeg: 0, webm: 0, direct: 0, directVp8: 0, ...count };
+  if (clients.direct + clients.directVp8 > 0) {
     startAudioEncoder();
-    needKeyframe = true;
+    if (!clients.direct) closeVariant("main");
+    if (!clients.directVp8) closeVariant("vp8");
   } else {
     stopDirect();
   }

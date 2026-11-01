@@ -79,6 +79,11 @@ quand OBS est connecté.
   envoyée encodée puis affichée dès son arrivée (WebCodecs), avec environ 0,15 s de
   retard. La page se recharge toute seule quand l'application redémarre ou est mise à
   jour : inutile de « Rafraîchir le cache de la page » dans OBS.
+  Si le navigateur intégré d'OBS ne sait pas décoder le H.264, la page demande
+  automatiquement l'image en VP8 (plus lourde à produire pour l'ordinateur ; préférez
+  alors la Source média `/live.ts`). L'encadré OBS de la régie indique le mode utilisé
+  par chaque client, et `http://127.0.0.1:8765/?diag=1` affiche dans la page le mode,
+  les images par seconde et les éventuels retards.
 - ou **Source média** : **+** → **Source média**, décochez **Fichier local**, entrée
   `http://127.0.0.1:8765/live.ts` (MPEG-TS : chaque image part dès qu'elle est encodée,
   sans à-coups). Cochez **Utiliser le décodage matériel**, tampon réseau 1 à 2 Mo.

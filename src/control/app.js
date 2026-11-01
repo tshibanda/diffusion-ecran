@@ -977,8 +977,17 @@ function renderObs(info) {
   $("obs-stream").textContent = info.urls ? info.urls.stream : "—";
   const status = $("obs-status");
   status.classList.toggle("on", info.clients > 0);
+  // Mode de lecture de chaque client OBS : utile pour savoir ce qu'OBS utilise vraiment.
+  const MODE_LABELS = {
+    "page-direct": "Source navigateur, lecture directe",
+    "page-vp8": "Source navigateur, lecture directe VP8",
+    ts: "Source média /live.ts",
+    mp4: "flux MP4/WebM (par blocs, moins fluide)",
+    mjpeg: "images seules (MJPEG)",
+  };
+  const modes = [...new Set((info.viewers || []).map((m) => MODE_LABELS[m] || m))];
   status.textContent =
-    info.clients > 0 ? `● OBS connecté${info.clients > 1 ? ` (${info.clients})` : ""}` : "Non connecté";
+    info.clients > 0 ? `● OBS connecté${modes.length ? ` : ${modes.join(" + ")}` : ""}` : "Non connecté";
   $("obs-audio").checked = info.audio;
   $("obs-quality").value = String(info.quality);
   const audioTexts = {
@@ -1015,6 +1024,16 @@ document.querySelectorAll("[data-copy]").forEach((button) =>
 );
 
 api.onObs(renderObs);
+
+// Régularité du flux envoyé à OBS (utile pour repérer un ordinateur qui ne suit pas).
+let obsStatsTimer = null;
+api.onObsStats(({ fps, maxGapMs }) => {
+  const el = $("obs-stats");
+  el.hidden = false;
+  el.textContent = `Flux envoyé : ${fps} images/s · plus grand écart entre deux images : ${maxGapMs} ms`;
+  clearTimeout(obsStatsTimer);
+  obsStatsTimer = setTimeout(() => (el.hidden = true), 5000);
+});
 
 // --- Démarrage -----------------------------------------------------------
 
