@@ -263,18 +263,26 @@ window.__relayAudio = async (enabled) => {
 // (voir son-fenetre.js) et joué dans le flux par pcm-worklet.js.
 let pcmNode = null;
 let pcmOn = false;
-
-async function setPcmMode(on) {
-  pcmOn = on;
-  if (on) {
-    stopAudio();
-    if (!pcmNode) {
-      await audioContext.audioWorklet.addModule("pcm-worklet.js");
-      pcmNode = new AudioWorkletNode(audioContext, "pcm-player", { outputChannelCount: [2] });
-    }
+// Le lecteur de son est préparé dès l'ouverture de la fenêtre : chargé plus
+// tard, pendant que les encodeurs du flux démarrent, son module pouvait ne
+// jamais finir de se charger (son du flux muet).
+audioContext.audioWorklet
+  .addModule("pcm-worklet.js")
+  .then(() => {
+    pcmNode = new AudioWorkletNode(audioContext, "pcm-player", { outputChannelCount: [2] });
     if (pcmOn) pcmNode.connect(audioOut);
+  })
+  .catch(() => {});
+
+function setPcmMode(on) {
+  if (on === pcmOn) return;
+  pcmOn = on;
+  if (on) stopAudio();
+  if (!pcmNode) return; // branché dès qu'il est prêt (voir ci-dessus)
+  if (on) {
+    pcmNode.connect(audioOut);
     audioContext.resume();
-  } else if (pcmNode) {
+  } else {
     pcmNode.disconnect();
   }
 }
