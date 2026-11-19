@@ -28,6 +28,17 @@ const FIT_MODES = ["contain", "cover", "fill"];
 // Electron peut se rabattre sur un dossier partagé selon le système.
 app.setPath("userData", path.join(app.getPath("appData"), "Diffusion Ecran"));
 
+// Flux OBS fluide : Windows ne doit ralentir ni la fenêtre cachée qui fabrique
+// le flux, ni les fenêtres de l'application qu'il croit masquées (sinon les
+// images arrivent par à-coups).
+app.commandLine.appendSwitch("disable-renderer-backgrounding");
+app.commandLine.appendSwitch("disable-background-timer-throttling");
+app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
+app.commandLine.appendSwitch(
+  "disable-features",
+  "CalculateNativeWinOcclusion,IntensiveWakeUpThrottling"
+);
+
 let controlWindow = null;
 let projectorWindow = null;
 // Ce qui est actuellement envoyé sur l'écran de projection, ou null.

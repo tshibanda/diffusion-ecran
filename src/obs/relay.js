@@ -52,6 +52,7 @@ function setLatest(frame) {
 function stopCapture() {
   token++;
   sourceOffset = null;
+  resetSmooth();
   window.stopStream(stream);
   stream = null;
   captureKey = null;
@@ -188,13 +189,66 @@ function emit(timestamp, now) {
   if (clients.mjpeg > 0) pushJpeg(now);
 }
 
+// Lissage des horodatages : la capture de Windows relève les images sur une
+// minuterie peu précise (pas de 15,6 ms), d'où des écarts de 17, 31 ou 47 ms
+// pour une vidéo régulière à 30 ou 60 images/s. OBS les affiche tels quels :
+// à-coups. On estime le rythme réel de la source et on place chaque image sur
+// ce rythme (sans dériver : on suit doucement l'horloge réelle).
+const smooth = { raw: null, out: null, gaps: [] };
+
+function resetSmooth() {
+  smooth.raw = null;
+  smooth.out = null;
+  smooth.gaps = [];
+}
+
+const CADENCES = [24, 25, 30, 50, 60];
+
+function sourcePeriod() {
+  if (smooth.gaps.length < 10) return null;
+  const mean = smooth.gaps.reduce((x, y) => x + y, 0) / smooth.gaps.length;
+  for (const fps of CADENCES) {
+    const p = 1_000_000 / fps;
+    if (Math.abs(mean - p) < p * 0.06) return p;
+  }
+  return null;
+}
+
+function smoothTimestamp(raw) {
+  if (smooth.raw === null || raw <= smooth.raw || raw - smooth.raw > 500_000) {
+    smooth.raw = raw;
+    smooth.out = raw;
+    return raw;
+  }
+  const gap = raw - smooth.raw;
+  smooth.raw = raw;
+  smooth.gaps.push(gap);
+  if (smooth.gaps.length > 60) smooth.gaps.shift();
+  // Rythme de la source : la cadence usuelle (24, 25, 30, 50 ou 60 images/s)
+  // la plus proche de l'écart moyen récent. Aucune ne convient (source
+  // irrégulière, images manquées) : on garde l'horloge réelle.
+  const period = sourcePeriod();
+  if (!period) {
+    smooth.out = raw;
+    return raw;
+  }
+  const steps = Math.max(1, Math.round((raw - smooth.out) / period));
+  let out = smooth.out + steps * period;
+  const error = raw - out;
+  // Trop loin de l'horloge réelle (saut, source irrégulière) : on la reprend.
+  if (Math.abs(error) > period * 0.75) out = raw;
+  else out += error * 0.05;
+  smooth.out = out;
+  return out;
+}
+
 function onSourceFrame() {
   if (totalClients() === 0 || !latest) return;
   const now = performance.now();
   if (sourceOffset === null) sourceOffset = now * 1000 - latest.timestamp;
   draw();
   latestIsNew = false;
-  emit(latest.timestamp + sourceOffset, now);
+  emit(smoothTimestamp(latest.timestamp + sourceOffset), now);
 }
 
 let idleTimer = null;
@@ -368,7 +422,9 @@ function stopRecorder(id) {
 // l'affiche aussitôt, à son rythme. Pas de mise en mémoire tampon par blocs
 // (MSE), qui fait sauter des images en direct. Le son suit le même chemin (Opus).
 
-const DIRECT_KEYFRAME_MS = 2000;
+// Images clés (lourdes, plus longues à encoder et à transmettre) : une à
+// chaque nouveau client OBS, sinon seulement toutes les 10 s par sécurité.
+const DIRECT_KEYFRAME_MS = 10_000;
 // Deux versions possibles de l'image :
 //  - « main » : H.264 si possible (encodé par la carte graphique), sinon VP8 ;
 //    c'est aussi celle du flux MPEG-TS ;
@@ -439,7 +495,7 @@ function encodeDirect(timestamp) {
       continue;
     }
     // Encodeur en retard : on saute l'image plutôt que d'accumuler du retard.
-    if (state.encoder.encodeQueueSize > 2) continue;
+    if (state.encoder.encodeQueueSize > 4) continue;
     const keyFrame = state.needKey || now - state.lastKey >= DIRECT_KEYFRAME_MS;
     if (keyFrame) {
       state.needKey = false;

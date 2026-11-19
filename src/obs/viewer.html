@@ -245,10 +245,20 @@
             }
           }
 
-          function render() {
-            const now = performance.now();
+          // Heure de l'affichage à venir (fournie par le navigateur, régulière),
+          // plus une demi-période : chaque image tombe au plus près de son heure,
+          // sans hésiter entre deux rafraîchissements de l'écran.
+          let lastVsync = null;
+          let vsync = 1000 / 60;
+          function render(vsyncTime) {
+            const now = vsyncTime || performance.now();
+            if (lastVsync !== null) {
+              const step = now - lastVsync;
+              if (step > 4 && step < 50) vsync += (step - vsync) * 0.05;
+            }
+            lastVsync = now;
             let chosen = null;
-            while (frames.length && frames[0].timestamp / 1000 + base <= now) {
+            while (frames.length && frames[0].timestamp / 1000 + base <= now + vsync / 2) {
               if (chosen) chosen.close();
               chosen = frames.shift();
             }
