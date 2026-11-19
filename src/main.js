@@ -28,16 +28,10 @@ const FIT_MODES = ["contain", "cover", "fill"];
 // Electron peut se rabattre sur un dossier partagé selon le système.
 app.setPath("userData", path.join(app.getPath("appData"), "Diffusion Ecran"));
 
-// Flux OBS fluide : Windows ne doit ralentir ni la fenêtre cachée qui fabrique
-// le flux, ni les fenêtres de l'application qu'il croit masquées (sinon les
-// images arrivent par à-coups).
+// Flux OBS régulier : la fenêtre cachée qui fabrique le flux ne doit pas être
+// ralentie.
 app.commandLine.appendSwitch("disable-renderer-backgrounding");
 app.commandLine.appendSwitch("disable-background-timer-throttling");
-app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
-app.commandLine.appendSwitch(
-  "disable-features",
-  "CalculateNativeWinOcclusion,IntensiveWakeUpThrottling"
-);
 
 let controlWindow = null;
 let projectorWindow = null;
@@ -331,6 +325,13 @@ ipcMain.on("relay:frame", (event, frame) => {
 });
 
 // Régularité du flux (images par seconde, plus grand écart entre deux images).
+// Fluidité réelle de l'écran de projection (affichée dans la régie).
+ipcMain.on("projector:stats", (event, stats) => {
+  if (projectorWindow && !projectorWindow.isDestroyed() && event.sender === projectorWindow.webContents) {
+    sendToControl("projector-stats", stats);
+  }
+});
+
 ipcMain.on("relay:stats", (event, stats) => {
   if (relayWindow && event.sender === relayWindow.webContents) sendToControl("obs-stats", stats);
 });

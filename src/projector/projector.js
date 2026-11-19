@@ -55,10 +55,15 @@ async function show(live) {
 
   const token = ++requestToken;
   let next;
+  // Pas plus grand que l'écran de projection (agrandi pour une zone
+  // recadrée) : chaque image capturée est recopiée, une capture inutilement
+  // grande fait saccader l'écran.
+  const dpr = window.devicePixelRatio || 1;
+  const c = crop || { w: 1, h: 1 };
   try {
     next = await window.captureSource(live.sourceId, {
-      maxWidth: 3840,
-      maxHeight: 2160,
+      maxWidth: Math.min(3840, Math.round((screen.width * dpr) / Math.max(c.w, 0.25))),
+      maxHeight: Math.min(2160, Math.round((screen.height * dpr) / Math.max(c.h, 0.25))),
       maxFrameRate: 60,
     });
   } catch {
@@ -92,6 +97,7 @@ video.addEventListener("resize", layout);
 window.addEventListener("resize", layout);
 
 api.onSource(show);
+window.watchSmoothness(video, api.sendProjectorStats);
 // L'application intercepte déjà Échap ; ceci n'est qu'une sécurité.
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") api.requestStop();

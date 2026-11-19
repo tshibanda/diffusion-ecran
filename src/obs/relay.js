@@ -292,7 +292,11 @@ setInterval(() => {
   const now = performance.now();
   const seconds = (now - statSince) / 1000;
   if (totalClients() > 0) {
-    api.sendRelayStats({ fps: Math.round(statFrames / seconds), maxGapMs: Math.round(statMaxGap) });
+    api.sendRelayStats({
+      fps: Math.round(statFrames / seconds),
+      maxGapMs: Math.round(statMaxGap),
+      encoder: clients.direct + clients.directVp8 > 0 ? encoderKind : null,
+    });
   }
   statFrames = 0;
   statMaxGap = 0;
@@ -436,6 +440,11 @@ const variants = {
   main: { encoder: null, size: null, needKey: true, lastKey: 0, starting: null },
   vp8: { encoder: null, size: null, needKey: true, lastKey: 0, starting: null },
 };
+// Encodage par le processeur (pas de carte graphique disponible) : limité à
+// 30 images/s, sinon il accapare l'ordinateur et tout saccade, y compris
+// l'écran de projection.
+const SOFTWARE_MIN_GAP_US = 30_000;
+let encoderKind = null; // "hardware" ou "software", affiché dans la régie
 const activeVariants = () =>
   ["main", "vp8"].filter((v) => (v === "main" ? clients.direct : clients.directVp8) > 0);
 
@@ -453,18 +462,26 @@ async function ensureVideoEncoder(name) {
     latencyMode: "realtime",
   };
   let config = null;
-  for (const codec of VARIANT_CODECS[name]) {
-    const candidate = codec.startsWith("avc1") ? { ...base, codec, avc: { format: "annexb" } } : { ...base, codec };
-    try {
-      if ((await VideoEncoder.isConfigSupported(candidate)).supported) {
-        config = candidate;
-        break;
+  // D'abord par la carte graphique (H.264 puis VP8), sinon par le processeur.
+  search: for (const hardwareAcceleration of ["prefer-hardware", "no-preference"]) {
+    for (const codec of VARIANT_CODECS[name]) {
+      const withCodec = codec.startsWith("avc1") ? { ...base, codec, avc: { format: "annexb" } } : { ...base, codec };
+      const candidate = { ...withCodec, hardwareAcceleration };
+      try {
+        if ((await VideoEncoder.isConfigSupported(candidate)).supported) {
+          config = candidate;
+          break search;
+        }
+      } catch {
+        // Essai suivant.
       }
-    } catch {
-      // Essai suivant.
     }
   }
   if (!config) return;
+  state.software = config.hardwareAcceleration !== "prefer-hardware";
+  state.lastEncTs = -Infinity;
+  if (name === "main" || !encoderKind) encoderKind = state.software ? "software" : "hardware";
+  if (state.software) config = { ...config, framerate: 30, bitrate: Math.round(config.bitrate / 2) };
   const encoder = new VideoEncoder({
     output: (chunk) => sendDirectChunk("video", chunk, name),
     error: () => {
@@ -497,6 +514,8 @@ function encodeDirect(timestamp) {
     // Encodeur en retard : on saute l'image plutôt que d'accumuler du retard.
     if (state.encoder.encodeQueueSize > 4) continue;
     const keyFrame = state.needKey || now - state.lastKey >= DIRECT_KEYFRAME_MS;
+    if (state.software && !keyFrame && timestamp - state.lastEncTs < SOFTWARE_MIN_GAP_US) continue;
+    state.lastEncTs = timestamp;
     if (keyFrame) {
       state.needKey = false;
       state.lastKey = now;

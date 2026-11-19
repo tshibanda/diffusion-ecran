@@ -287,6 +287,10 @@ function selectSource(source) {
 
 let previewStream = null;
 let previewFor = null;
+let previewFps = null;
+// Même cadence que la projection et le flux OBS : une même fenêtre capturée
+// plusieurs fois l'est souvent à la cadence la plus basse demandée.
+const wantedPreviewFps = () => 60;
 let previewToken = 0;
 
 function stopPreview() {
@@ -294,6 +298,7 @@ function stopPreview() {
   window.stopStream(previewStream);
   previewStream = null;
   previewFor = null;
+  previewFps = null;
   els.preview.srcObject = null;
   if (els.preview.hasAttribute("src")) {
     els.preview.removeAttribute("src");
@@ -365,7 +370,8 @@ async function renderPreview() {
     return;
   }
   els.previewThumb.hidden = true;
-  if (previewFor === wanted.stream) {
+  const fps = wantedPreviewFps();
+  if (previewFor === wanted.stream && previewFps === fps) {
     renderCrop();
     return;
   }
@@ -373,13 +379,14 @@ async function renderPreview() {
   stopPreview();
   const token = previewToken;
   previewFor = wanted.stream;
+  previewFps = fps;
   setPlaceholder("Chargement de l'aperçu…");
   renderCrop();
   try {
     const stream = await window.captureSource(wanted.stream, {
       maxWidth: 1280,
       maxHeight: 720,
-      maxFrameRate: 30,
+      maxFrameRate: fps,
     });
     if (token !== previewToken) {
       window.stopStream(stream);
@@ -1027,12 +1034,27 @@ api.onObs(renderObs);
 
 // Régularité du flux envoyé à OBS (utile pour repérer un ordinateur qui ne suit pas).
 let obsStatsTimer = null;
-api.onObsStats(({ fps, maxGapMs }) => {
+api.onObsStats(({ fps, maxGapMs, encoder }) => {
   const el = $("obs-stats");
   el.hidden = false;
-  el.textContent = `Flux envoyé : ${fps} images/s · plus grand écart entre deux images : ${maxGapMs} ms`;
+  const by = encoder === "software" ? " · encodé par le processeur (30 images/s max)" : encoder === "hardware" ? " · encodé par la carte graphique" : "";
+  el.textContent = `Flux envoyé : ${fps} images/s · plus grand écart entre deux images : ${maxGapMs} ms${by}`;
   clearTimeout(obsStatsTimer);
   obsStatsTimer = setTimeout(() => (el.hidden = true), 5000);
+});
+
+// Fluidité réelle de l'écran de projection.
+let projectorStatsTimer = null;
+api.onProjectorStats(({ fps, dropped, maxGapMs }) => {
+  const el = $("projector-stats");
+  el.hidden = false;
+  const jerky = dropped > 5 || maxGapMs > 120;
+  el.classList.toggle("warning", jerky);
+  el.textContent =
+    `Écran de projection : ${fps} images/s · images perdues : ${dropped} · plus long arrêt : ${maxGapMs} ms` +
+    (jerky ? " — l'ordinateur ne suit pas (fermez OBS ou passez le flux en 720p pour comparer)" : "");
+  clearTimeout(projectorStatsTimer);
+  projectorStatsTimer = setTimeout(() => (el.hidden = true), 5000);
 });
 
 // --- Démarrage -----------------------------------------------------------

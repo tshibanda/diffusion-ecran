@@ -260,4 +260,5 @@ api.onMediaCommand(({ action, value }) => {
 });
 
 api.onSource(load);
+window.watchSmoothness(video, api.sendProjectorStats);
 api.getCurrent().then(load);

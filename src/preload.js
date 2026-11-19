@@ -51,6 +51,8 @@ contextBridge.exposeInMainWorld("diffusion", {
   sendDirect: (message) => ipcRenderer.send("relay:direct", message),
   sendRelayStats: (stats) => ipcRenderer.send("relay:stats", stats),
   onObsStats: (cb) => subscribe("obs-stats", cb),
+  onProjectorStats: (cb) => subscribe("projector-stats", cb),
+  sendProjectorStats: (stats) => ipcRenderer.send("projector:stats", stats),
   onRelayKeyframe: (cb) => subscribe("relay:keyframe", cb),
   setObsQuality: (height) => ipcRenderer.invoke("settings:obs-quality", height),
   setObsAudio: (value) => ipcRenderer.invoke("settings:obs-audio", value),
