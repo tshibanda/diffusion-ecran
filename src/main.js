@@ -33,10 +33,6 @@ app.setPath("userData", path.join(app.getPath("appData"), "Diffusion Ecran"));
 // ralentie.
 app.commandLine.appendSwitch("disable-renderer-backgrounding");
 app.commandLine.appendSwitch("disable-background-timer-throttling");
-// Carte graphique utilisée même si Chromium l'a mise sur liste noire (pilote
-// ancien, écran par adaptateur USB…) : sans elle, la vidéo est décodée et
-// affichée par le processeur, et l'écran de projection perd des images.
-app.commandLine.appendSwitch("ignore-gpu-blocklist");
 
 let controlWindow = null;
 let projectorWindow = null;
