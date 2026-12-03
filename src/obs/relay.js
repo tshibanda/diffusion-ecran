@@ -98,7 +98,15 @@ function stopFileDecoder() {
 
 async function openDecodedFile(mine) {
   const { openFileDecoder } = await import(new URL("file-decoder.mjs", RELAY_BASE).href);
-  const decoder = await openFileDecoder((offset, length) => api.readRelayFile(offset, length));
+  // Chaque lecture nomme le fichier voulu : après un changement de fichier,
+  // jamais de morceaux du nouveau mélangés à l'ancien.
+  const path = source.filePath;
+  const decoder = await openFileDecoder(async (offset, length) => {
+    const data = await api.readRelayFile(path, offset, length);
+    if (mine !== token) throw new Error("fichier changé");
+    if (data === null) throw new Error("fichier plus diffusé");
+    return data;
+  });
   if (mine !== token) {
     decoder.close();
     return false;
@@ -107,7 +115,8 @@ async function openDecodedFile(mine) {
   const tick = () => {
     if (mine !== token || fileDecoder !== decoder) return;
     fileTimer = setTimeout(tick, 4);
-    if (!lastMedia || totalClients() === 0) return;
+    // Position de l'écran de projection, pour CE fichier seulement.
+    if (!lastMedia || lastMedia.path !== path || totalClients() === 0) return;
     const frame = decoder.frameAt(mediaTarget(lastMedia));
     if (!frame) return;
     // Horodatage = position dans la vidéo (parfaitement régulière), recalée
@@ -144,7 +153,9 @@ async function openFileVideo(url) {
   v.preload = "auto";
   v.src = url;
   fileVideo = v;
-  if (lastMedia && !lastMedia.paused) v.currentTime = mediaTarget(lastMedia);
+  if (lastMedia && !lastMedia.paused && lastMedia.path === (source && source.filePath)) {
+    v.currentTime = mediaTarget(lastMedia);
+  }
   await v.play().catch(() => {});
   return v.captureStream();
 }
@@ -158,6 +169,7 @@ api.onRelayMedia((m) => {
   if (m.type !== "media") return;
   lastMedia = m;
   if (fileDecoder) return; // le décodage direct suit lastMedia de lui-même
+  if (!source || m.path !== source.filePath) return; // état d'un autre fichier
   const v = fileVideo;
   if (!v || v.readyState < 1) return;
   v.loop = !!m.loop;
@@ -198,6 +210,8 @@ async function syncCapture() {
       if (await openDecodedFile(mine)) return;
     } catch {
       // Format non pris en charge par le décodage direct : lecteur vidéo.
+      // (Sauf si le fichier vient de changer : la nouvelle source arrive.)
+      await new Promise((r) => setTimeout(r, 300));
     }
     if (mine !== token) return;
   }
@@ -492,6 +506,7 @@ window.__relayAudio = async (enabled) => {
 // Son d'une seule fenêtre (Windows) : reçu en continu de l'application
 // (voir son-fenetre.js) et joué dans le flux par pcm-worklet.js.
 let pcmNode = null;
+const PCM_PIPELINE_US = 100_000;
 let pcmOn = false;
 // Le lecteur de son est préparé dès l'ouverture de la fenêtre : chargé plus
 // tard, pendant que les encodeurs du flux démarrent, son module pouvait ne
@@ -720,6 +735,10 @@ function sendDirectChunk(kind, chunk, variant) {
   if (kind === "audio") {
     if (audioClockOffset === null) audioClockOffset = performance.now() * 1000 - chunk.timestamp;
     timestamp += audioClockOffset;
+    // Son reçu morceau par morceau (fichier, fenêtre) : il arrive environ
+    // 100 ms après avoir été joué (morceaux de 20 ms, réserve de 80 ms).
+    // On le recale sur l'image, sinon il est en retard dans OBS.
+    if (pcmOn) timestamp -= PCM_PIPELINE_US;
   }
   api.sendDirect({ kind, variant, key: chunk.type === "key", timestamp, data });
 }

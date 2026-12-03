@@ -839,9 +839,10 @@ ipcMain.handle("media:command", (_event, command) => {
 
 // Lecture par morceaux du fichier diffusé, pour la fenêtre du flux OBS (et
 // seulement ce fichier-là).
-ipcMain.handle("relay:read-file", async (event, { offset, length }) => {
+ipcMain.handle("relay:read-file", async (event, { path: wanted, offset, length }) => {
   if (!relayWindow || event.sender !== relayWindow.webContents) return null;
-  if (!live || live.kind !== "file" || !live.file) return null;
+  // Uniquement le fichier en cours de diffusion, et celui que la page demande.
+  if (!live || live.kind !== "file" || !live.file || live.file.path !== wanted) return null;
   const size = Math.max(0, Math.min(Number(length) || 0, 64 * 1024 * 1024));
   const handle = await fs.promises.open(live.file.path, "r");
   try {

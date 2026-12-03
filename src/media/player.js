@@ -41,6 +41,7 @@ function sendState() {
       ended: video.ended,
       time: video.currentTime || 0,
       at: Date.now(), // heure de la position ci-dessus (calage du flux OBS)
+      path: file.path, // fichier auquel se rapporte cette position
       duration: isFinite(video.duration) ? video.duration : 0,
       volume: Math.round(video.volume * 100),
       muted: video.muted,

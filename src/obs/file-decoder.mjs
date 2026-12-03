@@ -161,7 +161,13 @@ export async function openFileDecoder(readChunk) {
       }
       const mine = generation;
       const at = readPos;
-      const data = await readChunk(at, CHUNK);
+      let data = null;
+      try {
+        data = await readChunk(at, CHUNK);
+      } catch {
+        closed = true; // fichier changé ou retiré : ce décodeur s'arrête
+        break;
+      }
       if (closed || mine !== generation) continue;
       if (!data || data.byteLength === 0) {
         ended = true;
