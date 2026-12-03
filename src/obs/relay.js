@@ -5,6 +5,9 @@
 //  - enregistre image + son (H.264 en MP4, ou VP8 en WebM) pour le flux avec
 //    son, un enregistreur par client OBS (chacun démarre sur une image clé).
 const api = window.diffusion;
+const RELAY_BASE = document.currentScript ? document.currentScript.src : location.href;
+// Horloge du flux (µs).
+const clockUs = () => performance.now() * 1000;
 const canvas = document.getElementById("canvas");
 const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
 
@@ -77,7 +80,56 @@ function captureSize() {
 // comme pour une capture.
 let fileVideo = null;
 
+// Décodage direct du fichier par le processeur (obs/file-decoder.mjs) : ni
+// lecteur vidéo ni carte graphique, celle-ci reste à l'écran de projection
+// (la lecture cachée par la carte graphique y faisait perdre des images).
+let fileDecoder = null;
+let fileTimer = null;
+let fileAnchor = null;
+let fileShownAt = null; // position de la dernière image envoyée (diagnostic)
+
+function stopFileDecoder() {
+  clearTimeout(fileTimer);
+  fileTimer = null;
+  fileAnchor = null;
+  if (fileDecoder) fileDecoder.close();
+  fileDecoder = null;
+}
+
+async function openDecodedFile(mine) {
+  const { openFileDecoder } = await import(new URL("file-decoder.mjs", RELAY_BASE).href);
+  const decoder = await openFileDecoder((offset, length) => api.readRelayFile(offset, length));
+  if (mine !== token) {
+    decoder.close();
+    return false;
+  }
+  fileDecoder = decoder;
+  const tick = () => {
+    if (mine !== token || fileDecoder !== decoder) return;
+    fileTimer = setTimeout(tick, 4);
+    if (!lastMedia || totalClients() === 0) return;
+    const frame = decoder.frameAt(mediaTarget(lastMedia));
+    if (!frame) return;
+    // Horodatage = position dans la vidéo (parfaitement régulière), recalée
+    // tout doucement sur l'horloge du flux.
+    const clock = clockUs();
+    if (fileAnchor === null || Math.abs(frame.timestamp + fileAnchor - clock) > 300_000) {
+      fileAnchor = clock - frame.timestamp;
+    } else {
+      fileAnchor += (clock - (frame.timestamp + fileAnchor)) * 0.01;
+    }
+    fileShownAt = frame.timestamp / 1e6;
+    const out = new VideoFrame(frame, { timestamp: Math.round(frame.timestamp + fileAnchor) });
+    frame.close();
+    setLatest(out);
+    onSourceFrame();
+  };
+  tick();
+  return true;
+}
+
 function stopFileVideo() {
+  stopFileDecoder();
   if (!fileVideo) return;
   fileVideo.pause();
   fileVideo.removeAttribute("src");
@@ -105,6 +157,7 @@ const mediaTarget = (m) => m.time + (m.paused || !m.at ? 0 : Math.max(0, Date.no
 api.onRelayMedia((m) => {
   if (m.type !== "media") return;
   lastMedia = m;
+  if (fileDecoder) return; // le décodage direct suit lastMedia de lui-même
   const v = fileVideo;
   if (!v || v.readyState < 1) return;
   v.loop = !!m.loop;
@@ -140,6 +193,14 @@ async function syncCapture() {
   if (!wanted) return;
   const mine = token;
   captureKey = wanted;
+  if (source.fileVideo && source.filePath) {
+    try {
+      if (await openDecodedFile(mine)) return;
+    } catch {
+      // Format non pris en charge par le décodage direct : lecteur vidéo.
+    }
+    if (mine !== token) return;
+  }
   try {
     const next = source.fileVideo
       ? await openFileVideo(source.fileVideo)

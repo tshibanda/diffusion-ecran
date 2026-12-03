@@ -291,7 +291,9 @@ function relaySource() {
     // Vidéo : la fenêtre du flux la lit elle-même (sans le son), calée sur
     // l'écran de projection. Aucune capture de l'écran de projection : il
     // garde tout l'ordinateur pour une lecture sans images perdues.
-    if (live.file && live.file.type === "video") return { fileVideo: live.file.url, fit: "contain", crop: null };
+    if (live.file && live.file.type === "video") {
+      return { fileVideo: live.file.url, filePath: live.file.path, fit: "contain", crop: null };
+    }
     // Image, diapositives (images fixes) : capture de l'écran de projection.
     return { sourceId: projectorWindow.getMediaSourceId(), fit: "contain", crop: null };
   }
@@ -832,6 +834,22 @@ ipcMain.handle("files:read-slides-pdf", (event) => {
 ipcMain.handle("media:command", (_event, command) => {
   if (live && live.kind === "file" && projectorWindow && !projectorWindow.isDestroyed()) {
     projectorWindow.webContents.send("media:command", command);
+  }
+});
+
+// Lecture par morceaux du fichier diffusé, pour la fenêtre du flux OBS (et
+// seulement ce fichier-là).
+ipcMain.handle("relay:read-file", async (event, { offset, length }) => {
+  if (!relayWindow || event.sender !== relayWindow.webContents) return null;
+  if (!live || live.kind !== "file" || !live.file) return null;
+  const size = Math.max(0, Math.min(Number(length) || 0, 64 * 1024 * 1024));
+  const handle = await fs.promises.open(live.file.path, "r");
+  try {
+    const buffer = Buffer.alloc(size);
+    const { bytesRead } = await handle.read(buffer, 0, size, Math.max(0, Number(offset) || 0));
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
   }
 });
 

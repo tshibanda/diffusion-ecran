@@ -58,6 +58,7 @@ contextBridge.exposeInMainWorld("diffusion", {
   setObsAudio: (value) => ipcRenderer.invoke("settings:obs-audio", value),
   onRelaySource: (cb) => subscribe("relay:source", cb),
   onRelayMedia: (cb) => subscribe("relay:media", cb),
+  readRelayFile: (offset, length) => ipcRenderer.invoke("relay:read-file", { offset, length }),
   onRelayLight: (cb) => subscribe("relay:light", cb),
   onLightMode: (cb) => subscribe("light-mode", cb),
   getDiagnostic: () => ipcRenderer.invoke("diagnostic:get"),
