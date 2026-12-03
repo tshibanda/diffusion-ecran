@@ -4,16 +4,8 @@
 //  - envoie des images JPEG (flux MJPEG, sans son) ;
 //  - enregistre image + son (H.264 en MP4, ou VP8 en WebM) pour le flux avec
 //    son, un enregistreur par client OBS (chacun démarre sur une image clé).
-// Ce moteur tourne soit dans la fenêtre cachée (capture d'une fenêtre ou d'un
-// écran), soit dans l'écran de projection d'un fichier : celui-ci lui donne
-// directement ses images (window.relayPushFrame), sans aucune capture.
 const api = window.diffusion;
-const RELAY_BASE = document.currentScript ? document.currentScript.src : location.href;
-const canvas =
-  document.getElementById("canvas") ||
-  Object.assign(document.createElement("canvas"), { width: 1920, height: 1080 });
-// Horloge du flux (µs), commune à toutes les pages qui le fabriquent.
-const clockUs = () => (performance.timeOrigin + performance.now() - (api.clockBase || 0)) * 1000;
+const canvas = document.getElementById("canvas");
 const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
 
 const FPS = 60;
@@ -61,6 +53,7 @@ function stopCapture() {
   token++;
   sourceOffset = null;
   resetSmooth();
+  stopFileVideo();
   window.stopStream(stream);
   stream = null;
   captureKey = null;
@@ -78,26 +71,79 @@ function captureSize() {
 }
 
 // Capture seulement si OBS regarde et qu'il y a quelque chose à diffuser.
-async function syncCapture() {
-  // Images fournies par la page elle-même (écran de projection d'un fichier).
-  if (source && source.local) {
-    if (captureKey !== "local") {
-      stopCapture();
-      captureKey = "local";
-    }
-    if (totalClients() > 0 && window.relayRefresh) window.relayRefresh();
+// --- Vidéo d'un fichier -------------------------------------------------------------
+// Lue ici même, sans le son, calée sur l'écran de projection (sa position est
+// reçue 4 fois par seconde). Les images sont lues sur la piste de la vidéo,
+// comme pour une capture.
+let fileVideo = null;
+
+function stopFileVideo() {
+  if (!fileVideo) return;
+  fileVideo.pause();
+  fileVideo.removeAttribute("src");
+  fileVideo.load();
+  fileVideo = null;
+}
+
+async function openFileVideo(url) {
+  const v = document.createElement("video");
+  v.muted = true;
+  v.playsInline = true;
+  v.preload = "auto";
+  v.src = url;
+  fileVideo = v;
+  if (lastMedia && !lastMedia.paused) v.currentTime = mediaTarget(lastMedia);
+  await v.play().catch(() => {});
+  return v.captureStream();
+}
+
+let lastMedia = null;
+let seekLead = 0.15;
+let afterSeek = false;
+const mediaTarget = (m) => m.time + (m.paused || !m.at ? 0 : Math.max(0, Date.now() - m.at) / 1000);
+
+api.onRelayMedia((m) => {
+  if (m.type !== "media") return;
+  lastMedia = m;
+  const v = fileVideo;
+  if (!v || v.readyState < 1) return;
+  v.loop = !!m.loop;
+  if (m.paused || m.ended) {
+    if (!v.paused) v.pause();
+    if (Math.abs(v.currentTime - m.time) > 0.05) v.currentTime = m.time;
     return;
   }
+  const diff = mediaTarget(m) - v.currentTime;
+  if (Math.abs(diff) > 0.3) {
+    // Saut : on vise un peu plus loin, le temps que la vidéo s'y place
+    // (avance apprise d'un saut à l'autre).
+    v.currentTime = mediaTarget(m) + seekLead;
+    v.playbackRate = 1;
+    afterSeek = true;
+  } else {
+    if (afterSeek && !v.seeking) {
+      seekLead = Math.max(0, Math.min(1, seekLead + diff));
+      afterSeek = false;
+    }
+    // Petit écart : rattrapé en douceur (±2 %), sans saut d'image.
+    v.playbackRate = Math.abs(diff) < 0.015 ? 1 : 1 + Math.max(-0.02, Math.min(0.02, diff * 0.2));
+  }
+  if (v.paused) v.play().catch(() => {});
+});
+
+async function syncCapture() {
   const size = captureSize();
-  const wanted =
-    totalClients() > 0 && source ? `${source.sourceId}|${size.maxWidth}x${size.maxHeight}` : null;
+  const sourceKey = source ? source.sourceId || `fichier:${source.fileVideo}` : null;
+  const wanted = totalClients() > 0 && source ? `${sourceKey}|${size.maxWidth}x${size.maxHeight}` : null;
   if (wanted === captureKey) return;
   stopCapture();
   if (!wanted) return;
   const mine = token;
   captureKey = wanted;
   try {
-    const next = await window.captureSource(source.sourceId, { ...size, maxFrameRate: FPS });
+    const next = source.fileVideo
+      ? await openFileVideo(source.fileVideo)
+      : await window.captureSource(source.sourceId, { ...size, maxFrameRate: FPS });
     if (mine !== token) return window.stopStream(next);
     stream = next;
     const [track] = next.getVideoTracks();
@@ -115,19 +161,6 @@ async function syncCapture() {
     if (mine === token) captureKey = null;
   }
 }
-
-// La page donne ses images : null efface (son seul : écran noir).
-window.relayWanted = () => totalClients() > 0 && !!source && !!source.local;
-window.relayClockUs = clockUs;
-window.relayPushFrame = (frame) => {
-  if (!window.relayWanted()) {
-    if (frame) frame.close();
-    return;
-  }
-  setLatest(frame);
-  if (frame) onSourceFrame();
-  else latestIsNew = true;
-};
 
 // --- Composition ---------------------------------------------------------------
 
@@ -275,7 +308,7 @@ function smoothTimestamp(raw) {
 function onSourceFrame() {
   if (totalClients() === 0 || !latest) return;
   const now = performance.now();
-  if (sourceOffset === null) sourceOffset = clockUs() - latest.timestamp;
+  if (sourceOffset === null) sourceOffset = now * 1000 - latest.timestamp;
   draw();
   latestIsNew = false;
   emit(smoothTimestamp(latest.timestamp + sourceOffset), now);
@@ -298,7 +331,7 @@ function idleTick() {
   // Même horloge que les images capturées (performance.now) : pas de saut
   // d'horodatage quand la première vraie image arrive.
   const elapsed = Number.isFinite(lastEmitWall) ? Math.min(now - lastEmitWall, 1000) : 0;
-  emit(lastOutTs ? lastOutTs + elapsed * 1000 : clockUs(), now);
+  emit(lastOutTs ? lastOutTs + elapsed * 1000 : now * 1000, now);
 }
 
 function loop() {
@@ -389,7 +422,7 @@ let pcmOn = false;
 // tard, pendant que les encodeurs du flux démarrent, son module pouvait ne
 // jamais finir de se charger (son du flux muet).
 audioContext.audioWorklet
-  .addModule(new URL("pcm-worklet.js", RELAY_BASE).href)
+  .addModule("pcm-worklet.js")
   .then(() => {
     pcmNode = new AudioWorkletNode(audioContext, "pcm-player", { outputChannelCount: [2] });
     if (pcmOn) pcmNode.connect(audioOut);
@@ -572,7 +605,7 @@ function sendDirectChunk(kind, chunk, variant) {
   chunk.copyTo(data);
   let timestamp = chunk.timestamp;
   if (kind === "audio") {
-    if (audioClockOffset === null) audioClockOffset = clockUs() - chunk.timestamp;
+    if (audioClockOffset === null) audioClockOffset = performance.now() * 1000 - chunk.timestamp;
     timestamp += audioClockOffset;
   }
   api.sendDirect({ kind, variant, key: chunk.type === "key", timestamp, data });

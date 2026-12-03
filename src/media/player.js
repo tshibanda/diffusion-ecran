@@ -20,8 +20,6 @@ let token = 0;
 
 function showOnly(element) {
   for (const e of [video, image, canvas]) e.hidden = e !== element;
-  // Son seul : écran noir dans le flux aussi.
-  if (!element && window.relayPushFrame) window.relayPushFrame(null);
 }
 
 function stopVideo() {
@@ -42,6 +40,7 @@ function sendState() {
       paused: video.paused,
       ended: video.ended,
       time: video.currentTime || 0,
+      at: Date.now(), // heure de la position ci-dessus (calage du flux OBS)
       duration: isFinite(video.duration) ? video.duration : 0,
       volume: Math.round(video.volume * 100),
       muted: video.muted,
@@ -94,7 +93,6 @@ async function pdfSlides(mine) {
       canvas.style.height = `${off.height / dpr}px`;
       canvas.getContext("2d").drawImage(off, 0, 0);
       showOnly(canvas);
-      pushStill();
       // Prépare la suivante pour un passage instantané.
       if (i + 1 < doc.numPages) render(i + 1).catch(() => {});
     },
@@ -124,48 +122,6 @@ async function goTo(i) {
     // Page illisible : on reste sur la précédente.
   }
 }
-
-// --- Image pour le flux OBS ----------------------------------------------------------
-// Le flux OBS est fabriqué ici même (obs/relay.js) avec les images affichées :
-// aucune capture d'écran, rien n'est recopié, la lecture reste fluide.
-// Vidéo : chaque image décodée, horodatée sur la position dans la vidéo (donc
-// parfaitement régulière), recalée tout doucement sur l'horloge du flux.
-let mediaAnchor = null;
-
-function onVideoFrame(_now, meta) {
-  video.requestVideoFrameCallback(onVideoFrame);
-  if (!window.relayWanted || !window.relayWanted() || video.hidden) return;
-  const clock = window.relayClockUs();
-  const media = meta.mediaTime * 1e6;
-  if (mediaAnchor === null || Math.abs(media + mediaAnchor - clock) > 300_000) mediaAnchor = clock - media;
-  else mediaAnchor += (clock - (media + mediaAnchor)) * 0.01;
-  try {
-    window.relayPushFrame(new VideoFrame(video, { timestamp: Math.round(media + mediaAnchor) }));
-  } catch {
-    // Image pas encore disponible.
-  }
-}
-if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(onVideoFrame);
-
-// Image fixe (photo, diapositive, vidéo en pause) ou écran noir (son seul).
-function pushStill() {
-  if (!window.relayWanted || !window.relayWanted()) return;
-  let element = null;
-  if (!video.hidden && video.readyState >= 2) element = video;
-  else if (!image.hidden && image.complete && image.naturalWidth) element = image;
-  else if (!canvas.hidden && canvas.width) element = canvas;
-  if (!element) return window.relayPushFrame(null);
-  try {
-    window.relayPushFrame(new VideoFrame(element, { timestamp: Math.round(window.relayClockUs()) }));
-  } catch {
-    window.relayPushFrame(null);
-  }
-}
-window.relayRefresh = pushStill;
-image.addEventListener("load", () => setTimeout(pushStill, 0));
-video.addEventListener("seeked", pushStill);
-video.addEventListener("pause", pushStill);
-video.addEventListener("loadeddata", pushStill);
 
 // --- Son pour le flux OBS ------------------------------------------------------------
 // Le son de la vidéo passe par un routeur audio qui l'envoie à la fois aux
@@ -259,6 +215,8 @@ video.addEventListener("error", () => {
   if (file) api.reportMediaError("format non pris en charge");
 });
 video.addEventListener("ended", sendState);
+// Calage immédiat du flux OBS après une pause, une reprise ou un saut.
+for (const type of ["play", "pause", "seeked", "playing"]) video.addEventListener(type, sendState);
 
 window.addEventListener("resize", () => {
   if (slides && slides.reset) {

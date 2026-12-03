@@ -7,13 +7,8 @@ function subscribe(channel, callback) {
 }
 
 // Partagé par la fenêtre de contrôle et la fenêtre de projection.
-// Origine de l'horloge commune du flux OBS (voir main.js : CLOCK_ARG).
-const clockArg = process.argv.find((a) => a.startsWith("--diffusion-clock="));
-const clockBase = clockArg ? Number(clockArg.split("=")[1]) || 0 : 0;
-
 contextBridge.exposeInMainWorld("diffusion", {
   platform: process.platform,
-  clockBase,
 
   // Fenêtre de contrôle
   listSources: () => ipcRenderer.invoke("sources:list"),
@@ -62,6 +57,7 @@ contextBridge.exposeInMainWorld("diffusion", {
   setObsQuality: (height) => ipcRenderer.invoke("settings:obs-quality", height),
   setObsAudio: (value) => ipcRenderer.invoke("settings:obs-audio", value),
   onRelaySource: (cb) => subscribe("relay:source", cb),
+  onRelayMedia: (cb) => subscribe("relay:media", cb),
   onRelayClients: (cb) => subscribe("relay:clients", cb),
 
   // Fenêtre de projection (fichiers)

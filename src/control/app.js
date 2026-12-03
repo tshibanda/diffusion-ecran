@@ -290,8 +290,8 @@ let previewFor = null;
 let previewFps = null;
 // Fenêtre ou écran diffusé : même cadence que la projection et le flux OBS
 // (une même fenêtre capturée plusieurs fois l'est souvent à la cadence la
-// plus basse demandée). Fichier diffusé : seul l'aperçu capture l'écran de
-// projection, 15 images/s suffisent et laissent la lecture tranquille.
+// plus basse demandée). Fichier diffusé : 15 images/s suffisent et laissent
+// la lecture tranquille.
 const wantedPreviewFps = () =>
   state.status && state.status.live && state.status.kind === "file" ? 15 : 60;
 let previewToken = 0;
