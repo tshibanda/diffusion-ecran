@@ -1044,7 +1044,9 @@ api.onObsStats(({ fps, maxGapMs, encoder, height, gpu }) => {
   const el = $("obs-stats");
   el.hidden = false;
   const by =
-    encoder === "software"
+    encoder === "cpu"
+      ? ` · fichier décodé et encodé par le processeur (${height || 720}p, 60 images/s) : carte graphique laissée à l'écran de projection`
+      : encoder === "software"
       ? ` · encodé par le processeur (${height || 720}p, 30 images/s max : pas d'encodage par la carte graphique disponible${
           gpu ? ` — carte graphique : encodage « ${gpu.encode} », décodage « ${gpu.decode} »` : ""
         })`

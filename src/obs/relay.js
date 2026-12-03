@@ -366,11 +366,23 @@ function smoothTimestamp(raw) {
   return out;
 }
 
+// Fichier vidéo décodé par le processeur (obs/file-decoder.mjs), au format
+// 16:9 : l'image décodée part telle quelle à l'encodeur, lui aussi sur le
+// processeur. Ni dessin ni encodage par la carte graphique : elle reste
+// entièrement à l'écran de projection (OBS connecté = écran 2 qui ramait).
+const CPU_SIZE = { width: 1280, height: 720 };
+function cpuDirect() {
+  if (!fileDecoder || !latest || !latest.displayHeight) return false;
+  return Math.abs(latest.displayWidth / latest.displayHeight - 16 / 9) < 0.02;
+}
+// Le dessin sur la toile ne sert qu'aux flux MJPEG et MP4 dans ce cas.
+const needCanvas = () => !cpuDirect() || clients.mjpeg > 0 || clients.webm > 0;
+
 function onSourceFrame() {
   if (totalClients() === 0 || !latest) return;
   const now = performance.now();
   if (sourceOffset === null) sourceOffset = now * 1000 - latest.timestamp;
-  draw();
+  if (needCanvas()) draw();
   latestIsNew = false;
   emit(smoothTimestamp(latest.timestamp + sourceOffset), now);
 }
@@ -387,7 +399,7 @@ function idleTick() {
   // Cadrage ou zone changés sans nouvelle image : on redessine tout de suite.
   const relayout = latestIsNew && latest;
   if (!relayout && now - lastEmitWall < REPEAT_MS) return;
-  draw();
+  if (needCanvas()) draw();
   latestIsNew = false;
   // Même horloge que les images capturées (performance.now) : pas de saut
   // d'horodatage quand la première vraie image arrive.
@@ -421,7 +433,7 @@ setInterval(() => {
       maxGapMs: Math.round(statMaxGap),
       encoder: clients.direct + clients.directVp8 > 0 ? encoderKind : null,
       codec: encoderCodec,
-      height: canvas.height,
+      height: variants.main.cpu ? CPU_SIZE.height : canvas.height,
     });
   }
   statFrames = 0;
@@ -579,16 +591,18 @@ const activeVariants = () =>
 
 // D'abord par la carte graphique (tous les profils H.264, en temps réel puis
 // en mode qualité, à 60 puis 30 images/s), sinon par le processeur à 30 i/s.
-async function findEncoderConfig(name, base) {
+async function findEncoderConfig(name, base, { cpuOnly = false } = {}) {
   const hardware = [];
   for (const latencyMode of ["realtime", "quality"]) {
     for (const framerate of [FPS, 30]) hardware.push({ latencyMode, framerate, hardwareAcceleration: "prefer-hardware" });
   }
-  const software = [{ framerate: 30, bitrate: Math.round(base.bitrate / 2), hardwareAcceleration: "no-preference" }];
+  const software = cpuOnly
+    ? [{ hardwareAcceleration: "prefer-software" }, { hardwareAcceleration: "no-preference" }]
+    : [{ framerate: 30, bitrate: Math.round(base.bitrate / 2), hardwareAcceleration: "no-preference" }];
   // Le H.264 passe avant le VP8, même par le processeur : /live.ts l'exige.
   const families = name === "main" ? [H264, ["vp8"]] : [["vp8"]];
   for (const codecs of families) {
-    for (const mode of [...hardware, ...software]) {
+    for (const mode of cpuOnly ? software : [...hardware, ...software]) {
       for (const codec of codecs) {
         const config = { ...base, ...mode, codec, ...(codec.startsWith("avc1") ? { avc: { format: "annexb" } } : {}) };
         try {
@@ -614,28 +628,33 @@ findEncoderConfig("main", { width: 1920, height: 1080, bitrate: VIDEO_BITRATE[10
 
 let encoderCodec = null;
 
+const encoderSizeKey = () =>
+  cpuDirect() ? `cpu-${CPU_SIZE.width}x${CPU_SIZE.height}` : `${canvas.width}x${canvas.height}`;
+
 async function ensureVideoEncoder(name) {
   const state = variants[name];
-  const size = `${canvas.width}x${canvas.height}`;
+  const size = encoderSizeKey();
   if (state.encoder && state.encoder.state === "configured" && state.size === size) return;
   if (state.encoder && state.encoder.state !== "closed") state.encoder.close();
   state.encoder = null;
+  const cpu = size.startsWith("cpu-");
+  const dims = cpu ? CPU_SIZE : { width: canvas.width, height: canvas.height };
   const base = {
-    width: canvas.width,
-    height: canvas.height,
-    bitrate: VIDEO_BITRATE[canvas.height] || VIDEO_BITRATE[1080],
+    ...dims,
+    bitrate: VIDEO_BITRATE[dims.height] || VIDEO_BITRATE[1080],
     framerate: FPS,
     latencyMode: "realtime",
   };
-  const config = await findEncoderConfig(name, base);
+  const config = await findEncoderConfig(name, base, { cpuOnly: cpu });
   if (!config) return;
   state.software = config.hardwareAcceleration !== "prefer-hardware";
+  state.cpu = cpu;
   state.lastEncTs = -Infinity;
-  if (name === "main" || !encoderKind) encoderKind = state.software ? "software" : "hardware";
+  if (name === "main" || !encoderKind) encoderKind = cpu ? "cpu" : state.software ? "software" : "hardware";
   encoderCodec = config.codec;
   // Encodage par le processeur : en 720p (2,25 fois moins de calcul qu'en
   // 1080p), sinon il prend l'ordinateur à la lecture et tout saccade.
-  if (state.software && canvas.height > 720) {
+  if (!cpu && state.software && canvas.height > 720) {
     setCanvasHeight(720);
     return;
   }
@@ -663,7 +682,7 @@ function encodeDirect(timestamp) {
   const now = performance.now();
   for (const name of names) {
     const state = variants[name];
-    const sizeChanged = state.size !== `${canvas.width}x${canvas.height}`;
+    const sizeChanged = state.size !== encoderSizeKey();
     if (!state.encoder || state.encoder.state !== "configured" || sizeChanged) {
       if (!state.starting) state.starting = ensureVideoEncoder(name).finally(() => (state.starting = null));
       continue;
@@ -677,7 +696,7 @@ function encodeDirect(timestamp) {
       state.needKey = false;
       state.lastKey = now;
     }
-    if (!frame) frame = new VideoFrame(canvas, { timestamp });
+    if (!frame) frame = state.cpu ? new VideoFrame(latest, { timestamp }) : new VideoFrame(canvas, { timestamp });
     state.encoder.encode(frame, { keyFrame });
   }
   if (frame) frame.close();
@@ -771,7 +790,8 @@ api.onRelayQuality((height) => {
 // images). Avec un encodage par la carte graphique, le flux ne coûte presque
 // rien : il garde sa qualité. Le processeur, lui, reste en 720p / 30 i/s.
 let light = false;
-const capped = (state) => state.software;
+// Le décodage direct (720p, processeur) garde ses 60 images/s.
+const capped = (state) => state.software && !state.cpu;
 
 function applyHeight() {
   const software = softwareOnly || variants.main.software || variants.vp8.software;
