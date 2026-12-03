@@ -1069,13 +1069,13 @@ $("diagnostic").addEventListener("click", async () => {
 // Mode allégé : l'aperçu d'un fichier diffusé est suspendu.
 api.onLightMode((on) => {
   state.lightMode = on;
-  if (on) showToast("L'écran de projection perdait des images : aperçu suspendu et flux OBS allégé.");
+  if (on) showToast("L'écran de projection perdait des images : aperçu de la régie suspendu.");
   renderPreview();
 });
 
 // Fluidité réelle de l'écran de projection.
 let projectorStatsTimer = null;
-api.onProjectorStats(({ fps, dropped, maxGapMs, sourceFps, size, light }) => {
+api.onProjectorStats(({ fps, dropped, maxGapMs, sourceFps, size, light, visibility }) => {
   const el = $("projector-stats");
   el.hidden = false;
   const jerky = dropped > 3 || maxGapMs > 120;
@@ -1084,7 +1084,8 @@ api.onProjectorStats(({ fps, dropped, maxGapMs, sourceFps, size, light }) => {
     `Écran de projection : ${fps} images/s` +
     (sourceFps ? ` (vidéo à ${sourceFps} i/s${size ? `, ${size}` : ""})` : "") +
     ` · images perdues : ${dropped} · plus long arrêt : ${maxGapMs} ms` +
-    (light ? " · mode allégé (aperçu suspendu, flux OBS en 720p)" : "") +
+    (light ? " · mode allégé (aperçu de la régie suspendu)" : "") +
+    (visibility === "hidden" ? " · Windows considère l'écran de projection comme caché" : "") +
     (jerky ? " — l'ordinateur ne suit pas : cliquez « Copier le diagnostic » et envoyez le rapport" : "");
   clearTimeout(projectorStatsTimer);
   projectorStatsTimer = setTimeout(() => (el.hidden = true), 5000);

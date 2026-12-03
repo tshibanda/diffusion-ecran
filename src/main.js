@@ -33,6 +33,15 @@ app.setPath("userData", path.join(app.getPath("appData"), "Diffusion Ecran"));
 // ralentie.
 app.commandLine.appendSwitch("disable-renderer-backgrounding");
 app.commandLine.appendSwitch("disable-background-timer-throttling");
+// Écran de projection jamais considéré comme caché. Windows calcule si une
+// fenêtre est recouverte ; sur un écran relié par un adaptateur USB, ce calcul
+// se trompe : Chromium croit l'écran de projection caché et ne le redessine
+// plus que par moments (0 image/s mesurée, vidéo saccadée).
+app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
+// Vidéo affichée par la composition normale de la carte graphique plutôt que
+// par une « surcouche » vidéo, que ces écrans gèrent mal.
+app.commandLine.appendSwitch("disable-direct-composition-video-overlays");
+app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
 
 let controlWindow = null;
 let projectorWindow = null;
@@ -377,6 +386,12 @@ function setLightMode(on) {
 ipcMain.on("projector:stats", (event, stats) => {
   if (!projectorWindow || projectorWindow.isDestroyed() || event.sender !== projectorWindow.webContents) return;
   lastProjectorStats = { ...stats, at: new Date().toISOString() };
+  // Écran de projection jugé caché par le système : on le remet au premier
+  // plan (sans lui donner le clavier) pour qu'il soit redessiné.
+  if (stats.visibility === "hidden" && live) {
+    projectorWindow.showInactive();
+    projectorWindow.moveTop();
+  }
   jerkyCount = stats.dropped > 3 || stats.maxGapMs > 120 ? jerkyCount + 1 : 0;
   if (jerkyCount >= 2 && live && live.kind === "file") setLightMode(true);
   sendToControl("projector-stats", { ...stats, light: lightMode });

@@ -707,13 +707,14 @@ api.onRelayQuality((height) => {
 });
 
 // Allègement demandé par l'application (l'écran de projection perdait des
-// images) : 720p et 30 images/s au plus.
+// images). Avec un encodage par la carte graphique, le flux ne coûte presque
+// rien : il garde sa qualité. Le processeur, lui, reste en 720p / 30 i/s.
 let light = false;
-const capped = (state) => state.software || light;
+const capped = (state) => state.software;
 
 function applyHeight() {
   const software = softwareOnly || variants.main.software || variants.vp8.software;
-  setCanvasHeight(software || light ? 720 : requestedHeight);
+  setCanvasHeight(software ? 720 : requestedHeight);
 }
 
 api.onRelayLight((on) => {

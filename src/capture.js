@@ -65,6 +65,8 @@ window.watchSmoothness = function watchSmoothness(video, send) {
         dropped: Math.max(0, dropped - dropped0),
         maxGapMs: Math.round(maxGap),
         sourceFps: isFinite(mediaStep) ? Math.round(1 / mediaStep) : null,
+        visibility: document.visibilityState,
+        focus: document.hasFocus(),
         size: video.videoWidth ? `${video.videoWidth}×${video.videoHeight}` : null,
       });
     }
