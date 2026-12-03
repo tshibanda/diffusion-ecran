@@ -86,12 +86,14 @@ let fileVideo = null;
 let fileDecoder = null;
 let fileTimer = null;
 let fileAnchor = null;
+let fileEmittedAt = -Infinity;
 let fileShownAt = null; // position de la dernière image envoyée (diagnostic)
 
 function stopFileDecoder() {
   clearTimeout(fileTimer);
   fileTimer = null;
   fileAnchor = null;
+  fileEmittedAt = -Infinity;
   if (fileDecoder) fileDecoder.close();
   fileDecoder = null;
 }
@@ -117,16 +119,24 @@ async function openDecodedFile(mine) {
     fileTimer = setTimeout(tick, 4);
     // Position de l'écran de projection, pour CE fichier seulement.
     if (!lastMedia || lastMedia.path !== path || totalClients() === 0) return;
-    const frame = decoder.frameAt(mediaTarget(lastMedia));
+    const targetUs = mediaTarget(lastMedia) * 1e6;
+    const frame = decoder.frameAt(targetUs / 1e6);
     if (!frame) return;
-    // Horodatage = position dans la vidéo (parfaitement régulière), recalée
-    // tout doucement sur l'horloge du flux.
     const clock = clockUs();
-    if (fileAnchor === null || Math.abs(frame.timestamp + fileAnchor - clock) > 300_000) {
-      fileAnchor = clock - frame.timestamp;
-    } else {
-      fileAnchor += (clock - (frame.timestamp + fileAnchor)) * 0.01;
+    // Encore en retard sur l'écran de projection (rattrapage juste après le
+    // lancement ou un saut) : ces images-là ne partent pas. Envoyées, elles
+    // se tassaient à 1 ms d'écart puis laissaient un trou ; OBS ne
+    // reconnaissait plus la cadence et attendait ~4 s avant d'afficher.
+    if (frame.timestamp < targetUs - 100_000 && clock - fileEmittedAt < 250_000) {
+      frame.close();
+      return;
     }
+    // Horodatage = position de l'image dans la vidéo, placée sur l'horloge du
+    // flux d'après la position de l'écran de projection (régulier, sans à-coup).
+    const wanted = clock - targetUs;
+    if (fileAnchor === null || Math.abs(wanted - fileAnchor) > 300_000) fileAnchor = wanted;
+    else fileAnchor += (wanted - fileAnchor) * 0.02;
+    fileEmittedAt = clock;
     fileShownAt = frame.timestamp / 1e6;
     const out = new VideoFrame(frame, { timestamp: Math.round(frame.timestamp + fileAnchor) });
     frame.close();
@@ -395,7 +405,9 @@ const needCanvas = () => !cpuDirect() || clients.mjpeg > 0 || clients.webm > 0;
 function onSourceFrame() {
   if (totalClients() === 0 || !latest) return;
   const now = performance.now();
-  if (sourceOffset === null) sourceOffset = now * 1000 - latest.timestamp;
+  // Fichier décodé : ses images sont déjà sur l'horloge du flux (et un écart
+  // relevé sur une image en retard décalerait tout le fichier d'autant).
+  if (sourceOffset === null) sourceOffset = fileDecoder ? 0 : now * 1000 - latest.timestamp;
   if (needCanvas()) draw();
   latestIsNew = false;
   emit(smoothTimestamp(latest.timestamp + sourceOffset), now);

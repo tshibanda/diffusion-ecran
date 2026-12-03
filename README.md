@@ -87,6 +87,9 @@ quand OBS est connecté.
 - ou **Source média** : **+** → **Source média**, décochez **Fichier local**, entrée
   `http://127.0.0.1:8765/live.ts` (MPEG-TS : chaque image part dès qu'elle est encodée,
   sans à-coups). Cochez **Utiliser le décodage matériel**, tampon réseau 1 à 2 Mo.
+  Dans **Options FFmpeg**, mettez `analyzeduration=500000` : sans cela, OBS analyse
+  5 secondes de flux avant d'afficher la première image (comportement par défaut de
+  FFmpeg pour tout flux MPEG-TS) ; avec, la source démarre en une demi-seconde.
   `/live.mp4` reste disponible mais arrive par blocs d'une demi-seconde (moins fluide).
 - Pour profiter des 60 images par seconde : dans OBS, **Paramètres → Vidéo → Valeur
   FPS commune : 60** (et, pour la Source navigateur, laissez la fréquence d'images

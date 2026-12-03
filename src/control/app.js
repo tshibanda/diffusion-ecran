@@ -1030,9 +1030,9 @@ $("obs-audio").addEventListener("change", async () =>
 document.querySelectorAll("[data-copy]").forEach((button) =>
   button.addEventListener("click", async () => {
     const text = $(button.dataset.copy).textContent;
-    if (!text.startsWith("http")) return;
+    if (text === "…") return;
     await api.copyText(text);
-    showToast("Adresse copiée : collez-la dans OBS.");
+    showToast(text.startsWith("http") ? "Adresse copiée : collez-la dans OBS." : "Options copiées : collez-les dans « Options FFmpeg » d'OBS.");
   })
 );
 
