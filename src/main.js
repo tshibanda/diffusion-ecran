@@ -23,6 +23,10 @@ const PROJECTOR_TITLE = "Diffusion Écran — Projection";
 const PRELOAD_PATH = path.join(__dirname, "preload.js");
 const ICON_PATH = path.join(__dirname, "assets", "icon.png");
 const FIT_MODES = ["contain", "cover", "fill"];
+// Horloge commune des pages qui fabriquent le flux OBS (fenêtre cachée ou
+// écran de projection) : les horodatages ne reculent pas quand on passe de
+// l'une à l'autre.
+const CLOCK_ARG = `--diffusion-clock=${Date.now()}`;
 
 // Dossier de données (réglages, conversions) : nom sans accent, sinon
 // Electron peut se rabattre sur un dossier partagé selon le système.
@@ -149,20 +153,61 @@ function broadcastStatus() {
 let relayWindow = null;
 let relaySourceKey = null;
 let relayAudioKey = null;
+
+// Page qui fabrique le flux (le « moteur », voir obs/relay.js) :
+//  - fichier : l'écran de projection lui-même, à partir de la vidéo qu'il
+//    joue (aucune capture d'écran : rien n'est recopié, l'ordinateur est
+//    libre pour une lecture sans images perdues) ;
+//  - sinon : la fenêtre cachée, qui capture la fenêtre ou l'écran diffusé.
+const playerEngines = new WeakSet();
+let engine = null;
+
+function wantedEngine() {
+  if (
+    live &&
+    live.kind === "file" &&
+    projectorWindow &&
+    !projectorWindow.isDestroyed() &&
+    playerEngines.has(projectorWindow.webContents)
+  ) {
+    return projectorWindow.webContents;
+  }
+  return relayWindow && !relayWindow.isDestroyed() ? relayWindow.webContents : null;
+}
+
+function sendEngine(channel, payload) {
+  if (engine && !engine.isDestroyed()) engine.send(channel, payload);
+}
+
+const isEngine = (sender) => !!engine && sender === engine;
+
+function syncEngine() {
+  const next = wantedEngine();
+  if (next === engine) return;
+  const previous = engine;
+  engine = next;
+  if (previous && !previous.isDestroyed()) {
+    previous.send("relay:clients", {});
+    previous.send("relay:source", null);
+    previous.send("relay:pcm-mode", false);
+  }
+  relaySourceKey = null;
+  relayAudioKey = null;
+  if (!engine) return;
+  sendEngine("relay:quality", obsQuality());
+  sendEngine("relay:clients", obs.counts());
+  // Les enregistreurs (flux /live.mp4) se reconnectent sur le nouveau moteur.
+  if (previous) obs.dropWebmClients();
+}
+
 const obs = createObsServer({
   onClientsChanged: (counts) => {
-    if (relayWindow && !relayWindow.isDestroyed()) relayWindow.webContents.send("relay:clients", counts);
+    sendEngine("relay:clients", counts);
     syncRelayAudio();
     sendToControl("obs", obsInfo());
   },
-  onDirectClient: (variant) => {
-    if (relayWindow && !relayWindow.isDestroyed()) relayWindow.webContents.send("relay:keyframe", variant);
-  },
-  onWebmClient: (id, start, format) => {
-    if (relayWindow && !relayWindow.isDestroyed()) {
-      relayWindow.webContents.send("relay:recorder", { id, start, format });
-    }
-  },
+  onDirectClient: (variant) => sendEngine("relay:keyframe", variant),
+  onWebmClient: (id, start, format) => sendEngine("relay:recorder", { id, start, format }),
 });
 
 function obsAudioEnabled() {
@@ -204,14 +249,14 @@ function relayAudioSource() {
 
 let pendingAudio = null;
 function syncRelayAudio() {
-  if (!relayWindow || relayWindow.isDestroyed()) return;
+  if (!engine || engine.isDestroyed()) return;
   const mode = obs.clientCount() > 0 ? relayAudioSource() : null;
   const frame = mode === "file" ? projectorWindow.webContents.mainFrame : null;
   const hwnd = mode === "window" ? windowHwnd(live.sourceId) : null;
-  const key = `${mode}:${frame ? frame.processId + "/" + frame.routingId : ""}:${hwnd || ""}`;
+  const key = `${mode}:${frame ? frame.processId + "/" + frame.routingId : ""}:${hwnd || ""}:${engine.id}`;
   if (key === relayAudioKey) return;
   relayAudioKey = key;
-  const relay = relayWindow.webContents;
+  const relay = engine;
 
   // Son d'une fenêtre (son-fenetre.js) ou d'un fichier (copié par la page de
   // projection, sans toucher au son des haut-parleurs) : reçu en PCM.
@@ -220,7 +265,7 @@ function syncRelayAudio() {
   if (mode === "window") {
     sonFenetre.start(hwnd, {
       onData: (chunk) => {
-        if (relayWindow && !relayWindow.isDestroyed()) relayWindow.webContents.send("relay:pcm", chunk);
+        sendEngine("relay:pcm", chunk);
       },
       onError: (message) => {
         windowAudioError = message;
@@ -262,7 +307,7 @@ function handleDisplayMediaRequests() {
 
 ipcMain.handle("settings:obs-quality", (_event, height) => {
   saveSettings({ obsQuality: height === 720 ? 720 : 1080 });
-  if (relayWindow && !relayWindow.isDestroyed()) relayWindow.webContents.send("relay:quality", obsQuality());
+  sendEngine("relay:quality", obsQuality());
   obs.dropWebmClients();
   return obsInfo();
 });
@@ -276,9 +321,10 @@ ipcMain.handle("settings:obs-audio", (_event, value) => {
 // Ce que le flux doit montrer : la même chose que l'écran de projection.
 function relaySource() {
   if (!live) return null;
+  // Fichier : l'écran de projection fabrique le flux avec ses propres images.
   if (live.kind === "file") {
-    return projectorWindow && !projectorWindow.isDestroyed()
-      ? { sourceId: projectorWindow.getMediaSourceId(), fit: "contain", crop: null }
+    return engine && projectorWindow && !projectorWindow.isDestroyed() && engine === projectorWindow.webContents
+      ? { local: true, fit: "contain", crop: null }
       : null;
   }
   if (live.kind === "move") return { sourceId: live.sourceId, fit: "contain", crop: null };
@@ -286,12 +332,13 @@ function relaySource() {
 }
 
 function syncRelaySource() {
-  if (!relayWindow || relayWindow.isDestroyed()) return;
+  syncEngine();
+  if (!engine || engine.isDestroyed()) return;
   const next = relaySource();
   const key = JSON.stringify(next);
   if (key === relaySourceKey) return;
   relaySourceKey = key;
-  relayWindow.webContents.send("relay:source", next);
+  sendEngine("relay:source", next);
   syncRelayAudio();
 }
 
@@ -307,21 +354,18 @@ function createRelayWindow() {
       nodeIntegration: false,
       backgroundThrottling: false,
       autoplayPolicy: "no-user-gesture-required",
+      additionalArguments: [CLOCK_ARG],
     },
   });
   relayWindow.webContents.on("did-finish-load", () => {
-    relaySourceKey = null;
-    relayAudioKey = null;
+    if (engine === relayWindow.webContents) engine = null; // page rechargée
     syncRelaySource();
-    syncRelayAudio();
-    relayWindow.webContents.send("relay:quality", obsQuality());
-    relayWindow.webContents.send("relay:clients", obs.counts());
   });
   relayWindow.loadFile(path.join(__dirname, "obs", "relay.html"));
 }
 
 ipcMain.on("relay:frame", (event, frame) => {
-  if (relayWindow && event.sender === relayWindow.webContents) obs.pushFrame(Buffer.from(frame));
+  if (isEngine(event.sender)) obs.pushFrame(Buffer.from(frame));
 });
 
 // Régularité du flux (images par seconde, plus grand écart entre deux images).
@@ -333,15 +377,15 @@ ipcMain.on("projector:stats", (event, stats) => {
 });
 
 ipcMain.on("relay:stats", (event, stats) => {
-  if (relayWindow && event.sender === relayWindow.webContents) sendToControl("obs-stats", stats);
+  if (isEngine(event.sender)) sendToControl("obs-stats", stats);
 });
 
 ipcMain.on("relay:direct", (event, message) => {
-  if (relayWindow && event.sender === relayWindow.webContents) obs.pushDirect(message);
+  if (isEngine(event.sender)) obs.pushDirect(message);
 });
 
 ipcMain.on("relay:chunk", (event, id, chunk) => {
-  if (relayWindow && event.sender === relayWindow.webContents) obs.pushChunk(id, Buffer.from(chunk));
+  if (isEngine(event.sender)) obs.pushChunk(id, Buffer.from(chunk));
 });
 
 ipcMain.handle("obs:info", () => obsInfo());
@@ -375,6 +419,7 @@ function openProjector(display, kind) {
     backgroundThrottling: false,
     // Une vidéo démarre avec le son sans clic sur l'écran de projection.
     autoplayPolicy: "no-user-gesture-required",
+    additionalArguments: [CLOCK_ARG],
   };
   const win = new BrowserWindow({
     ...display.bounds,
@@ -420,7 +465,18 @@ function openProjector(display, kind) {
       : path.join(__dirname, "projector", "projector.html")
   );
 
+  // Lecteur de fichiers prêt : il fabrique lui-même le flux OBS.
+  if (kind === "file") {
+    win.webContents.on("did-finish-load", () => {
+      if (win.isDestroyed()) return;
+      playerEngines.add(win.webContents);
+      if (engine === win.webContents) engine = null; // page rechargée
+      syncRelaySource();
+    });
+  }
+
   win.on("closed", () => {
+    syncRelaySource();
     if (projectorWindow === win) {
       projectorWindow = null;
       live = null;
@@ -723,8 +779,8 @@ ipcMain.on("media:state", (event, state) => {
 // Son du fichier diffusé, copié par la page de projection (voir media/player.js).
 ipcMain.on("player:pcm", (event, buffer) => {
   if (!projectorWindow || event.sender !== projectorWindow.webContents) return;
-  if (!relayWindow || relayWindow.isDestroyed() || !relayAudioKey || !relayAudioKey.startsWith("file:")) return;
-  relayWindow.webContents.send("relay:pcm", Buffer.from(buffer));
+  if (!relayAudioKey || !relayAudioKey.startsWith("file:")) return;
+  sendEngine("relay:pcm", Buffer.from(buffer));
 });
 
 ipcMain.on("media:error", (event, message) => {

@@ -4,8 +4,16 @@
 //  - envoie des images JPEG (flux MJPEG, sans son) ;
 //  - enregistre image + son (H.264 en MP4, ou VP8 en WebM) pour le flux avec
 //    son, un enregistreur par client OBS (chacun démarre sur une image clé).
+// Ce moteur tourne soit dans la fenêtre cachée (capture d'une fenêtre ou d'un
+// écran), soit dans l'écran de projection d'un fichier : celui-ci lui donne
+// directement ses images (window.relayPushFrame), sans aucune capture.
 const api = window.diffusion;
-const canvas = document.getElementById("canvas");
+const RELAY_BASE = document.currentScript ? document.currentScript.src : location.href;
+const canvas =
+  document.getElementById("canvas") ||
+  Object.assign(document.createElement("canvas"), { width: 1920, height: 1080 });
+// Horloge du flux (µs), commune à toutes les pages qui le fabriquent.
+const clockUs = () => (performance.timeOrigin + performance.now() - (api.clockBase || 0)) * 1000;
 const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
 
 const FPS = 60;
@@ -71,6 +79,15 @@ function captureSize() {
 
 // Capture seulement si OBS regarde et qu'il y a quelque chose à diffuser.
 async function syncCapture() {
+  // Images fournies par la page elle-même (écran de projection d'un fichier).
+  if (source && source.local) {
+    if (captureKey !== "local") {
+      stopCapture();
+      captureKey = "local";
+    }
+    if (totalClients() > 0 && window.relayRefresh) window.relayRefresh();
+    return;
+  }
   const size = captureSize();
   const wanted =
     totalClients() > 0 && source ? `${source.sourceId}|${size.maxWidth}x${size.maxHeight}` : null;
@@ -98,6 +115,19 @@ async function syncCapture() {
     if (mine === token) captureKey = null;
   }
 }
+
+// La page donne ses images : null efface (son seul : écran noir).
+window.relayWanted = () => totalClients() > 0 && !!source && !!source.local;
+window.relayClockUs = clockUs;
+window.relayPushFrame = (frame) => {
+  if (!window.relayWanted()) {
+    if (frame) frame.close();
+    return;
+  }
+  setLatest(frame);
+  if (frame) onSourceFrame();
+  else latestIsNew = true;
+};
 
 // --- Composition ---------------------------------------------------------------
 
@@ -245,7 +275,7 @@ function smoothTimestamp(raw) {
 function onSourceFrame() {
   if (totalClients() === 0 || !latest) return;
   const now = performance.now();
-  if (sourceOffset === null) sourceOffset = now * 1000 - latest.timestamp;
+  if (sourceOffset === null) sourceOffset = clockUs() - latest.timestamp;
   draw();
   latestIsNew = false;
   emit(smoothTimestamp(latest.timestamp + sourceOffset), now);
@@ -268,7 +298,7 @@ function idleTick() {
   // Même horloge que les images capturées (performance.now) : pas de saut
   // d'horodatage quand la première vraie image arrive.
   const elapsed = Number.isFinite(lastEmitWall) ? Math.min(now - lastEmitWall, 1000) : 0;
-  emit(lastOutTs ? lastOutTs + elapsed * 1000 : now * 1000, now);
+  emit(lastOutTs ? lastOutTs + elapsed * 1000 : clockUs(), now);
 }
 
 function loop() {
@@ -359,7 +389,7 @@ let pcmOn = false;
 // tard, pendant que les encodeurs du flux démarrent, son module pouvait ne
 // jamais finir de se charger (son du flux muet).
 audioContext.audioWorklet
-  .addModule("pcm-worklet.js")
+  .addModule(new URL("pcm-worklet.js", RELAY_BASE).href)
   .then(() => {
     pcmNode = new AudioWorkletNode(audioContext, "pcm-player", { outputChannelCount: [2] });
     if (pcmOn) pcmNode.connect(audioOut);
@@ -542,7 +572,7 @@ function sendDirectChunk(kind, chunk, variant) {
   chunk.copyTo(data);
   let timestamp = chunk.timestamp;
   if (kind === "audio") {
-    if (audioClockOffset === null) audioClockOffset = performance.now() * 1000 - chunk.timestamp;
+    if (audioClockOffset === null) audioClockOffset = clockUs() - chunk.timestamp;
     timestamp += audioClockOffset;
   }
   api.sendDirect({ kind, variant, key: chunk.type === "key", timestamp, data });
