@@ -11,6 +11,7 @@ const {
   clipboard,
 } = require("electron");
 const path = require("path");
+const os = require("os");
 const fs = require("fs");
 const fichiers = require("./fichiers");
 const bureaux = require("./bureaux");
@@ -32,6 +33,10 @@ app.setPath("userData", path.join(app.getPath("appData"), "Diffusion Ecran"));
 // ralentie.
 app.commandLine.appendSwitch("disable-renderer-backgrounding");
 app.commandLine.appendSwitch("disable-background-timer-throttling");
+// Carte graphique utilisée même si Chromium l'a mise sur liste noire (pilote
+// ancien, écran par adaptateur USB…) : sans elle, la vidéo est décodée et
+// affichée par le processeur, et l'écran de projection perd des images.
+app.commandLine.appendSwitch("ignore-gpu-blocklist");
 
 let controlWindow = null;
 let projectorWindow = null;
@@ -299,6 +304,32 @@ function syncRelaySource() {
   syncRelayAudio();
 }
 
+// --- Priorités des processus -------------------------------------------------------
+// L'écran de projection (et la carte graphique qui l'affiche) passe avant la
+// fabrication du flux OBS : si l'ordinateur est chargé, c'est le flux qui
+// attend, jamais la lecture de la vidéo.
+function setPriority(pid, priority) {
+  if (!pid) return;
+  try {
+    os.setPriority(pid, priority);
+  } catch {
+    // Non autorisé sur ce système : on laisse la priorité normale.
+  }
+}
+
+function applyPriorities() {
+  const { PRIORITY_ABOVE_NORMAL, PRIORITY_BELOW_NORMAL } = os.constants.priority;
+  if (relayWindow && !relayWindow.isDestroyed()) {
+    setPriority(relayWindow.webContents.getOSProcessId(), PRIORITY_BELOW_NORMAL);
+  }
+  if (projectorWindow && !projectorWindow.isDestroyed()) {
+    setPriority(projectorWindow.webContents.getOSProcessId(), PRIORITY_ABOVE_NORMAL);
+  }
+  for (const metric of app.getAppMetrics()) {
+    if (metric.type === "GPU") setPriority(metric.pid, PRIORITY_ABOVE_NORMAL);
+  }
+}
+
 function createRelayWindow() {
   relayWindow = new BrowserWindow({
     width: 320,
@@ -321,6 +352,7 @@ function createRelayWindow() {
     relayWindow.webContents.send("relay:quality", obsQuality());
     relayWindow.webContents.send("relay:clients", obs.counts());
   });
+  relayWindow.webContents.on("did-finish-load", applyPriorities);
   relayWindow.loadFile(path.join(__dirname, "obs", "relay.html"));
 }
 
@@ -337,7 +369,16 @@ ipcMain.on("projector:stats", (event, stats) => {
 });
 
 ipcMain.on("relay:stats", (event, stats) => {
-  if (relayWindow && event.sender === relayWindow.webContents) sendToControl("obs-stats", stats);
+  if (!relayWindow || event.sender !== relayWindow.webContents) return;
+  // État de la carte graphique vu par l'application (encodage / décodage vidéo).
+  let gpu = null;
+  try {
+    const status = app.getGPUFeatureStatus();
+    gpu = { encode: status.video_encode, decode: status.video_decode };
+  } catch {
+    // Information indisponible.
+  }
+  sendToControl("obs-stats", { ...stats, gpu });
 });
 
 ipcMain.on("relay:direct", (event, message) => {
@@ -394,6 +435,7 @@ function openProjector(display, kind) {
   });
   win.setMenu(null);
 
+  win.webContents.on("did-finish-load", applyPriorities);
   win.once("ready-to-show", () => {
     if (win.isDestroyed()) return;
     win.showInactive();

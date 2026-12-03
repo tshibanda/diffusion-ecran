@@ -1037,10 +1037,17 @@ api.onObs(renderObs);
 
 // Régularité du flux envoyé à OBS (utile pour repérer un ordinateur qui ne suit pas).
 let obsStatsTimer = null;
-api.onObsStats(({ fps, maxGapMs, encoder }) => {
+api.onObsStats(({ fps, maxGapMs, encoder, height, gpu }) => {
   const el = $("obs-stats");
   el.hidden = false;
-  const by = encoder === "software" ? " · encodé par le processeur (30 images/s max)" : encoder === "hardware" ? " · encodé par la carte graphique" : "";
+  const by =
+    encoder === "software"
+      ? ` · encodé par le processeur (${height || 720}p, 30 images/s max : pas d'encodage par la carte graphique disponible${
+          gpu ? ` — carte graphique : encodage « ${gpu.encode} », décodage « ${gpu.decode} »` : ""
+        })`
+      : encoder === "hardware"
+        ? ` · encodé par la carte graphique (${height || 1080}p)`
+        : "";
   el.textContent = `Flux envoyé : ${fps} images/s · plus grand écart entre deux images : ${maxGapMs} ms${by}`;
   clearTimeout(obsStatsTimer);
   obsStatsTimer = setTimeout(() => (el.hidden = true), 5000);

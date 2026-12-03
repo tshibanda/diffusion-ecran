@@ -359,6 +359,8 @@ setInterval(() => {
       fps: Math.round(statFrames / seconds),
       maxGapMs: Math.round(statMaxGap),
       encoder: clients.direct + clients.directVp8 > 0 ? encoderKind : null,
+      codec: encoderCodec,
+      height: canvas.height,
     });
   }
   statFrames = 0;
@@ -498,7 +500,10 @@ const DIRECT_KEYFRAME_MS = 10_000;
 //  - « vp8 » : pour un navigateur qui ne sait pas décoder le H.264 (c'est le
 //    cas de certaines versions du navigateur intégré d'OBS).
 // Chacune n'est encodée que si un client la demande.
-const VARIANT_CODECS = { main: ["avc1.64002A", "vp8"], vp8: ["vp8"] };
+// H.264 : plusieurs profils, car la carte graphique n'en accepte souvent qu'une
+// partie (le flux /live.ts d'OBS exige du H.264).
+const H264 = ["avc1.64002A", "avc1.640028", "avc1.4D402A", "avc1.4D4028", "avc1.42002A", "avc1.420028"];
+const VARIANT_CODECS = { main: [...H264, "vp8"], vp8: ["vp8"] };
 const variants = {
   main: { encoder: null, size: null, needKey: true, lastKey: 0, starting: null },
   vp8: { encoder: null, size: null, needKey: true, lastKey: 0, starting: null },
@@ -510,6 +515,43 @@ const SOFTWARE_MIN_GAP_US = 30_000;
 let encoderKind = null; // "hardware" ou "software", affiché dans la régie
 const activeVariants = () =>
   ["main", "vp8"].filter((v) => (v === "main" ? clients.direct : clients.directVp8) > 0);
+
+// D'abord par la carte graphique (tous les profils H.264, en temps réel puis
+// en mode qualité, à 60 puis 30 images/s), sinon par le processeur à 30 i/s.
+async function findEncoderConfig(name, base) {
+  const hardware = [];
+  for (const latencyMode of ["realtime", "quality"]) {
+    for (const framerate of [FPS, 30]) hardware.push({ latencyMode, framerate, hardwareAcceleration: "prefer-hardware" });
+  }
+  const software = [{ framerate: 30, bitrate: Math.round(base.bitrate / 2), hardwareAcceleration: "no-preference" }];
+  // Le H.264 passe avant le VP8, même par le processeur : /live.ts l'exige.
+  const families = name === "main" ? [H264, ["vp8"]] : [["vp8"]];
+  for (const codecs of families) {
+    for (const mode of [...hardware, ...software]) {
+      for (const codec of codecs) {
+        const config = { ...base, ...mode, codec, ...(codec.startsWith("avc1") ? { avc: { format: "annexb" } } : {}) };
+        try {
+          if ((await VideoEncoder.isConfigSupported(config)).supported) return config;
+        } catch {
+          // Essai suivant.
+        }
+      }
+    }
+  }
+  return null;
+}
+
+// Dès l'ouverture : si seul le processeur peut encoder, le flux est préparé
+// en 720p d'emblée (pas de redémarrage au lancement d'une vidéo).
+let softwareOnly = false;
+findEncoderConfig("main", { width: 1920, height: 1080, bitrate: VIDEO_BITRATE[1080], framerate: FPS, latencyMode: "realtime" })
+  .then((config) => {
+    softwareOnly = !config || config.hardwareAcceleration !== "prefer-hardware";
+    if (softwareOnly) setCanvasHeight(720);
+  })
+  .catch(() => {});
+
+let encoderCodec = null;
 
 async function ensureVideoEncoder(name) {
   const state = variants[name];
@@ -524,27 +566,18 @@ async function ensureVideoEncoder(name) {
     framerate: FPS,
     latencyMode: "realtime",
   };
-  let config = null;
-  // D'abord par la carte graphique (H.264 puis VP8), sinon par le processeur.
-  search: for (const hardwareAcceleration of ["prefer-hardware", "no-preference"]) {
-    for (const codec of VARIANT_CODECS[name]) {
-      const withCodec = codec.startsWith("avc1") ? { ...base, codec, avc: { format: "annexb" } } : { ...base, codec };
-      const candidate = { ...withCodec, hardwareAcceleration };
-      try {
-        if ((await VideoEncoder.isConfigSupported(candidate)).supported) {
-          config = candidate;
-          break search;
-        }
-      } catch {
-        // Essai suivant.
-      }
-    }
-  }
+  const config = await findEncoderConfig(name, base);
   if (!config) return;
   state.software = config.hardwareAcceleration !== "prefer-hardware";
   state.lastEncTs = -Infinity;
   if (name === "main" || !encoderKind) encoderKind = state.software ? "software" : "hardware";
-  if (state.software) config = { ...config, framerate: 30, bitrate: Math.round(config.bitrate / 2) };
+  encoderCodec = config.codec;
+  // Encodage par le processeur : en 720p (2,25 fois moins de calcul qu'en
+  // 1080p), sinon il prend l'ordinateur à la lecture et tout saccade.
+  if (state.software && canvas.height > 720) {
+    setCanvasHeight(720);
+    return;
+  }
   const encoder = new VideoEncoder({
     output: (chunk) => sendDirectChunk("video", chunk, name),
     error: () => {
@@ -654,8 +687,9 @@ api.onRelayKeyframe((variant) => {
 // --- Messages de l'application --------------------------------------------------------
 
 // Qualité du flux : 1080p (par défaut) ou 720p, plus léger pour l'ordinateur.
-api.onRelayQuality((height) => {
-  const h = height === 720 ? 720 : 1080;
+let requestedHeight = 1080;
+
+function setCanvasHeight(h) {
   if (canvas.height === h) return;
   canvas.width = Math.round((h * 16) / 9);
   canvas.height = h;
@@ -664,6 +698,13 @@ api.onRelayQuality((height) => {
   // La capture repart à la bonne taille (les clients OBS se reconnectent).
   stopCapture();
   syncCapture();
+}
+
+api.onRelayQuality((height) => {
+  requestedHeight = height === 720 ? 720 : 1080;
+  // Encodage par le processeur : on reste en 720p.
+  const software = softwareOnly || variants.main.software || variants.vp8.software;
+  setCanvasHeight(software ? 720 : requestedHeight);
 });
 
 api.onRelaySource((next) => {
