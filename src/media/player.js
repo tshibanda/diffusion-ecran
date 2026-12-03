@@ -190,8 +190,12 @@ async function load(live) {
       video.src = file.url;
       // Un son seul : écran noir.
       showOnly(file.type === "video" ? video : null);
+      // Le son est branché sur le routeur AVANT la lecture : le brancher
+      // pendant la lecture fait changer la vidéo d'horloge, d'où un arrêt sur
+      // image au lancement.
+      await tapAudio().catch(() => {});
+      if (mine !== token) return;
       await video.play();
-      tapAudio().catch(() => {});
       checkAudioDecoded(mine);
     } else if (file.type === "image") {
       image.src = file.url;

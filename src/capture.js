@@ -35,13 +35,25 @@ window.watchSmoothness = function watchSmoothness(video, send) {
   let last = null;
   let since = performance.now();
   let dropped0 = null;
-  const onFrame = (now) => {
+  // Cadence propre de la vidéo (fichier) : plus petit écart de position.
+  let lastMedia = null;
+  let mediaStep = Infinity;
+  const onFrame = (now, meta) => {
     if (last !== null) maxGap = Math.max(maxGap, now - last);
     last = now;
     frames++;
+    if (meta && typeof meta.mediaTime === "number" && video.currentSrc && !video.srcObject) {
+      const step = lastMedia === null ? Infinity : meta.mediaTime - lastMedia;
+      if (step > 0.005 && step < mediaStep) mediaStep = step;
+      lastMedia = meta.mediaTime;
+    }
     video.requestVideoFrameCallback(onFrame);
   };
   video.requestVideoFrameCallback(onFrame);
+  video.addEventListener("loadstart", () => {
+    lastMedia = null;
+    mediaStep = Infinity;
+  });
   setInterval(() => {
     const now = performance.now();
     const quality = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null;
@@ -52,6 +64,8 @@ window.watchSmoothness = function watchSmoothness(video, send) {
         fps: Math.round((frames * 1000) / (now - since)),
         dropped: Math.max(0, dropped - dropped0),
         maxGapMs: Math.round(maxGap),
+        sourceFps: isFinite(mediaStep) ? Math.round(1 / mediaStep) : null,
+        size: video.videoWidth ? `${video.videoWidth}×${video.videoHeight}` : null,
       });
     }
     dropped0 = dropped;

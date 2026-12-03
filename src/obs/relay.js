@@ -610,7 +610,7 @@ function encodeDirect(timestamp) {
     // Encodeur en retard : on saute l'image plutôt que d'accumuler du retard.
     if (state.encoder.encodeQueueSize > 4) continue;
     const keyFrame = state.needKey || now - state.lastKey >= DIRECT_KEYFRAME_MS;
-    if (state.software && !keyFrame && timestamp - state.lastEncTs < SOFTWARE_MIN_GAP_US) continue;
+    if (capped(state) && !keyFrame && timestamp - state.lastEncTs < SOFTWARE_MIN_GAP_US) continue;
     state.lastEncTs = timestamp;
     if (keyFrame) {
       state.needKey = false;
@@ -703,8 +703,22 @@ function setCanvasHeight(h) {
 api.onRelayQuality((height) => {
   requestedHeight = height === 720 ? 720 : 1080;
   // Encodage par le processeur : on reste en 720p.
+  applyHeight();
+});
+
+// Allègement demandé par l'application (l'écran de projection perdait des
+// images) : 720p et 30 images/s au plus.
+let light = false;
+const capped = (state) => state.software || light;
+
+function applyHeight() {
   const software = softwareOnly || variants.main.software || variants.vp8.software;
-  setCanvasHeight(software ? 720 : requestedHeight);
+  setCanvasHeight(software || light ? 720 : requestedHeight);
+}
+
+api.onRelayLight((on) => {
+  light = !!on;
+  applyHeight();
 });
 
 api.onRelaySource((next) => {

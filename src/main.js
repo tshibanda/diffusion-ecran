@@ -358,10 +358,70 @@ ipcMain.on("relay:frame", (event, frame) => {
 
 // Régularité du flux (images par seconde, plus grand écart entre deux images).
 // Fluidité réelle de l'écran de projection (affichée dans la régie).
+// Allègement automatique : si l'écran de projection perd des images pendant
+// la lecture d'un fichier, l'aperçu de la régie est suspendu et le flux OBS
+// passe en 720p à 30 images/s. L'écran de projection passe avant tout.
+let lastProjectorStats = null;
+let lastObsStats = null;
+let jerkyCount = 0;
+let lightMode = false;
+
+function setLightMode(on) {
+  if (on === lightMode) return;
+  lightMode = on;
+  jerkyCount = 0;
+  if (relayWindow && !relayWindow.isDestroyed()) relayWindow.webContents.send("relay:light", on);
+  sendToControl("light-mode", on);
+}
+
 ipcMain.on("projector:stats", (event, stats) => {
-  if (projectorWindow && !projectorWindow.isDestroyed() && event.sender === projectorWindow.webContents) {
-    sendToControl("projector-stats", stats);
-  }
+  if (!projectorWindow || projectorWindow.isDestroyed() || event.sender !== projectorWindow.webContents) return;
+  lastProjectorStats = { ...stats, at: new Date().toISOString() };
+  jerkyCount = stats.dropped > 3 || stats.maxGapMs > 120 ? jerkyCount + 1 : 0;
+  if (jerkyCount >= 2 && live && live.kind === "file") setLightMode(true);
+  sendToControl("projector-stats", { ...stats, light: lightMode });
+});
+
+// Diagnostic complet (copié par la régie) : ce qu'il faut pour comprendre une
+// lecture saccadée sur un ordinateur donné.
+ipcMain.handle("diagnostic:get", async () => {
+  const report = { app: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome };
+  report.os = `${os.type()} ${os.release()} ${os.arch()}`;
+  const cpus = os.cpus();
+  report.cpu = `${cpus.length} × ${cpus[0] ? cpus[0].model : "?"}`;
+  report.memoryGb = Math.round(os.totalmem() / 2 ** 30);
+  try {
+    report.gpuFeatures = app.getGPUFeatureStatus();
+  } catch {}
+  try {
+    const info = await app.getGPUInfo("basic");
+    report.gpu = (info.gpuDevice || []).map((d) => ({
+      active: d.active,
+      vendor: d.vendorId,
+      device: d.deviceId,
+      driver: d.driverVersion,
+      name: d.deviceString,
+    }));
+  } catch {}
+  report.displays = screen.getAllDisplays().map((d) => ({
+    label: d.label,
+    size: `${d.size.width}×${d.size.height}`,
+    scale: d.scaleFactor,
+    hz: d.displayFrequency,
+    internal: d.internal,
+  }));
+  report.processes = app.getAppMetrics().map((m) => {
+    let role = m.type;
+    for (const [name, win] of [["régie", controlWindow], ["projection", projectorWindow], ["flux OBS", relayWindow]]) {
+      if (win && !win.isDestroyed() && win.webContents.getOSProcessId() === m.pid) role = name;
+    }
+    return { role, cpu: Math.round(m.cpu.percentCPUUsage), memMb: Math.round(m.memory.workingSetSize / 1024) };
+  });
+  report.live = live ? { kind: live.kind, file: live.file ? { type: live.file.type, name: live.file.name } : null } : null;
+  report.projector = lastProjectorStats;
+  report.obs = { ...obsInfo(), urls: undefined, stats: lastObsStats };
+  report.lightMode = lightMode;
+  return JSON.stringify(report, null, 1);
 });
 
 ipcMain.on("relay:stats", (event, stats) => {
@@ -374,6 +434,7 @@ ipcMain.on("relay:stats", (event, stats) => {
   } catch {
     // Information indisponible.
   }
+  lastObsStats = { ...stats, gpu };
   sendToControl("obs-stats", { ...stats, gpu });
 });
 
@@ -397,6 +458,7 @@ function closeProjector() {
   projectorWindow = null;
   live = null;
   if (win && !win.isDestroyed()) win.destroy();
+  setLightMode(false);
 }
 
 function enterFullscreen(win, display) {

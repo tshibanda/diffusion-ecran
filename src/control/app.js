@@ -320,6 +320,9 @@ function wantedPreview() {
     const file = selectedFile();
     const liveFile = status.live && status.kind === "file" && status.previewSourceId;
     if (liveFile && (!file || file.path === status.file.path)) {
+      if (state.lightMode) {
+        return { text: "Aperçu suspendu pour garder l'écran de projection fluide.", name: status.sourceName };
+      }
       return { stream: status.previewSourceId, name: status.sourceName, crop: false };
     }
     if (!file) return { text: "Choisissez un fichier à gauche pour le voir ici." };
@@ -1053,16 +1056,36 @@ api.onObsStats(({ fps, maxGapMs, encoder, height, gpu }) => {
   obsStatsTimer = setTimeout(() => (el.hidden = true), 5000);
 });
 
+// Rapport de diagnostic (carte graphique, charge des processus, écrans…).
+$("diagnostic").addEventListener("click", async () => {
+  try {
+    await api.copyText(await api.getDiagnostic());
+    showToast("Diagnostic copié : collez-le dans votre message.");
+  } catch {
+    showToast("Impossible de préparer le diagnostic.");
+  }
+});
+
+// Mode allégé : l'aperçu d'un fichier diffusé est suspendu.
+api.onLightMode((on) => {
+  state.lightMode = on;
+  if (on) showToast("L'écran de projection perdait des images : aperçu suspendu et flux OBS allégé.");
+  renderPreview();
+});
+
 // Fluidité réelle de l'écran de projection.
 let projectorStatsTimer = null;
-api.onProjectorStats(({ fps, dropped, maxGapMs }) => {
+api.onProjectorStats(({ fps, dropped, maxGapMs, sourceFps, size, light }) => {
   const el = $("projector-stats");
   el.hidden = false;
-  const jerky = dropped > 5 || maxGapMs > 120;
+  const jerky = dropped > 3 || maxGapMs > 120;
   el.classList.toggle("warning", jerky);
   el.textContent =
-    `Écran de projection : ${fps} images/s · images perdues : ${dropped} · plus long arrêt : ${maxGapMs} ms` +
-    (jerky ? " — l'ordinateur ne suit pas (fermez OBS ou passez le flux en 720p pour comparer)" : "");
+    `Écran de projection : ${fps} images/s` +
+    (sourceFps ? ` (vidéo à ${sourceFps} i/s${size ? `, ${size}` : ""})` : "") +
+    ` · images perdues : ${dropped} · plus long arrêt : ${maxGapMs} ms` +
+    (light ? " · mode allégé (aperçu suspendu, flux OBS en 720p)" : "") +
+    (jerky ? " — l'ordinateur ne suit pas : cliquez « Copier le diagnostic » et envoyez le rapport" : "");
   clearTimeout(projectorStatsTimer);
   projectorStatsTimer = setTimeout(() => (el.hidden = true), 5000);
 });

@@ -58,6 +58,9 @@ contextBridge.exposeInMainWorld("diffusion", {
   setObsAudio: (value) => ipcRenderer.invoke("settings:obs-audio", value),
   onRelaySource: (cb) => subscribe("relay:source", cb),
   onRelayMedia: (cb) => subscribe("relay:media", cb),
+  onRelayLight: (cb) => subscribe("relay:light", cb),
+  onLightMode: (cb) => subscribe("light-mode", cb),
+  getDiagnostic: () => ipcRenderer.invoke("diagnostic:get"),
   onRelayClients: (cb) => subscribe("relay:clients", cb),
 
   // Fenêtre de projection (fichiers)
