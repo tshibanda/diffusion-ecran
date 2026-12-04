@@ -322,6 +322,8 @@ function pushVideoFrame(timestamp) {
 
 // Image immobile : renvoyée de temps en temps pour que le flux continue.
 const REPEAT_MS = 100;
+const SOURCE_WAIT_MS = 2000;
+let sourceChangedAt = -Infinity;
 const IDLE_TICK_MS = 20;
 let lastOutTs = 0; // dernier horodatage envoyé (µs, horloge du flux)
 let lastEmitWall = -Infinity;
@@ -422,6 +424,12 @@ function idleTick() {
     return;
   }
   const now = performance.now();
+  // Changement de source (autre vidéo…) : rien n'est renvoyé tant que sa
+  // première image n'est pas là. Sinon le flux répétait une vieille image de
+  // la source précédente (OBS montrait la 1re vidéo revenir en arrière avant
+  // la 2e) et l'encodeur changeait de réglages pour rien, ce qui retardait
+  // encore la nouvelle vidéo. OBS garde la dernière image affichée.
+  if (!latest && source && now - sourceChangedAt < SOURCE_WAIT_MS) return;
   // Cadrage ou zone changés sans nouvelle image : on redessine tout de suite.
   const relayout = latestIsNew && latest;
   if (!relayout && now - lastEmitWall < REPEAT_MS) return;
@@ -836,6 +844,7 @@ api.onRelayLight((on) => {
 
 api.onRelaySource((next) => {
   source = next;
+  sourceChangedAt = performance.now();
   latestIsNew = true;
   syncCapture();
 });
