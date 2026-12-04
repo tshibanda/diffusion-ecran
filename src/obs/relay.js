@@ -397,12 +397,19 @@ function smoothTimestamp(raw) {
 // processeur. Ni dessin ni encodage par la carte graphique : elle reste
 // entièrement à l'écran de projection (OBS connecté = écran 2 qui ramait).
 const CPU_SIZE = { width: 1280, height: 720 };
+let cpuMode = false;
 function cpuDirect() {
-  if (!fileDecoder || !latest || !latest.displayHeight) return false;
-  return Math.abs(latest.displayWidth / latest.displayHeight - 16 / 9) < 0.02;
+  // Sans image (coupure de la diffusion, changement de fichier) : on garde
+  // le mode en cours. Changer d'encodeur à chaque coupure changeait le format
+  // H.264 en plein flux : OBS réinitialisait son décodeur (et le son était
+  // suspendu jusqu'à l'image clé suivante).
+  if (!latest || !latest.displayHeight) return cpuMode;
+  cpuMode = !!fileDecoder && Math.abs(latest.displayWidth / latest.displayHeight - 16 / 9) < 0.02;
+  return cpuMode;
 }
-// Le dessin sur la toile ne sert qu'aux flux MJPEG et MP4 dans ce cas.
-const needCanvas = () => !cpuDirect() || clients.mjpeg > 0 || clients.webm > 0;
+// Le dessin sur la toile ne sert qu'aux flux MJPEG et MP4 dans ce cas (et au
+// noir d'une coupure, qui passe alors par la toile).
+const needCanvas = () => !latest || !cpuDirect() || clients.mjpeg > 0 || clients.webm > 0;
 
 function onSourceFrame() {
   if (totalClients() === 0 || !latest) return;
@@ -731,7 +738,7 @@ function encodeDirect(timestamp) {
       state.needKey = false;
       state.lastKey = now;
     }
-    if (!frame) frame = state.cpu ? new VideoFrame(latest, { timestamp }) : new VideoFrame(canvas, { timestamp });
+    if (!frame) frame = state.cpu && latest ? new VideoFrame(latest, { timestamp }) : new VideoFrame(canvas, { timestamp });
     state.encoder.encode(frame, { keyFrame });
   }
   if (frame) frame.close();
@@ -748,6 +755,7 @@ function closeVariant(name) {
 // performance.now, en µs) pour rester synchronisés dans le flux MPEG-TS.
 let audioClockOffset = null;
 
+let lastAudioTs = null;
 function sendDirectChunk(kind, chunk, variant) {
   const data = new Uint8Array(chunk.byteLength);
   chunk.copyTo(data);
@@ -759,6 +767,11 @@ function sendDirectChunk(kind, chunk, variant) {
     // 100 ms après avoir été joué (morceaux de 20 ms, réserve de 80 ms).
     // On le recale sur l'image, sinon il est en retard dans OBS.
     if (pcmOn) timestamp -= PCM_PIPELINE_US;
+    // Ce recalage s'active au début de chaque fichier : les premiers
+    // morceaux reculeraient alors de 80 ms sur les précédents (OBS rejouait
+    // ou recalait un bout de son). Le son ne recule jamais : ils sont sautés.
+    if (lastAudioTs !== null && timestamp < lastAudioTs + (chunk.duration || 20_000) - 1000) return;
+    lastAudioTs = timestamp;
   }
   api.sendDirect({ kind, variant, key: chunk.type === "key", timestamp, data });
 }
@@ -792,6 +805,7 @@ async function startAudioEncoder() {
 function stopDirect() {
   audioEncoderToken++;
   audioClockOffset = null;
+  lastAudioTs = null;
   if (audioEncoder && audioEncoder.state !== "closed") audioEncoder.close();
   audioEncoder = null;
   closeVariant("main");
