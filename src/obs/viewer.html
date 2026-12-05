@@ -177,7 +177,10 @@
       // heure, avec une petite réserve qui absorbe les irrégularités d'arrivée.
       // Contrairement au lecteur vidéo classique (MSE, fait pour des fichiers
       // mis en mémoire), rien n'est jeté : c'est ce qui rend l'image fluide.
-      const DIRECT_DELAY_MS = 150; // réserve de départ
+      // Réserve de départ : courte, pour que la page suive l'écran de
+      // projection au plus près (elle grandit d'elle-même si des images
+      // arrivent en retard, puis redescend).
+      const DIRECT_DELAY_MS = 60;
       const DIRECT_MAX_DELAY_MS = 600;
       const DIRECT_MAX_QUEUE = 120;
       // Compteurs consultables (diagnostic) : images affichées, images en retard.
@@ -217,6 +220,8 @@
           let delay = DIRECT_DELAY_MS;
           let lastLate = performance.now();
           let lastTs = -Infinity;
+          let minAhead = Infinity;
+          let aheadSince = performance.now();
           let player = null;
           let audioDecoder = null;
           let audioCtx = null;
@@ -234,6 +239,17 @@
               delay = Math.min(DIRECT_MAX_DELAY_MS, delay + late + 10);
               base += late + 10;
               lastLate = now;
+            }
+            // Images arrivées nettement en avance sur leur heure pendant 1 s :
+            // le calage pris au démarrage (première image, souvent lente) était
+            // trop prudent. On se rapproche du direct (50 ms par seconde au
+            // plus), sinon ce retard restait pour toute la diffusion.
+            const ahead = ts + base - now;
+            if (ahead < minAhead) minAhead = ahead;
+            if (now - aheadSince > 1000) {
+              if (minAhead > delay + 5 && minAhead !== Infinity) base -= Math.min(minAhead - delay, 50);
+              minAhead = Infinity;
+              aheadSince = now;
             }
             frames.push(frame);
             while (frames.length > DIRECT_MAX_QUEUE) frames.shift().close();

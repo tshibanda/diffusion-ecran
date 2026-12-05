@@ -16,6 +16,7 @@ const HOST = "127.0.0.1";
 const FIRST_PORT = 8765;
 const LAST_PORT = 8775;
 const BOUNDARY = "diffusionecran";
+const TABLES_EVERY_MS = 100;
 // Identifiant de ce lancement de l'application : la page d'OBS le compare
 // régulièrement et se recharge d'elle-même après un redémarrage ou une mise à
 // jour (plus besoin de « Rafraîchir le cache de la page » dans OBS).
@@ -126,7 +127,8 @@ function createObsServer({ onClientsChanged, onWebmClient, onDirectClient }) {
         notify();
       });
       notify();
-      onDirectClient("main");
+      // Démarrage d'OBS : image clé + envoi groupé (voir obs/relay.js).
+      onDirectClient("main", { preroll: true });
       return;
     }
     if (url.pathname === "/live.mp4" || url.pathname === "/live.webm") {
@@ -243,8 +245,17 @@ function createObsServer({ onClientsChanged, onWebmClient, onDirectClient }) {
         continue;
       }
       if (!packets) packets = kind === "video" ? ts.video(timestamp, data, key) : ts.audio(timestamp, data);
-      // Tables du programme répétées à chaque image clé (point d'entrée).
-      if (kind === "video" && key) client.res.write(tables || (tables = ts.tables()));
+      // Tables du programme à chaque image clé (point d'entrée) et toutes les
+      // 100 ms, comme en télévision. OBS (FFmpeg) termine son analyse de départ
+      // dès qu'il les revoit : envoyées seulement aux images clés (toutes les
+      // 10 s), il analysait 5 s de flux, puis les jouait en temps réel, et la
+      // Source média restait 5 s en retard sur l'écran (elle ne rattrape
+      // jamais) : la fin de la vidéo précédente passait après la coupure.
+      const now = Date.now();
+      if ((kind === "video" && key) || now - (client.tablesAt || 0) >= TABLES_EVERY_MS) {
+        client.res.write(tables || (tables = ts.tables()));
+        client.tablesAt = now;
+      }
       client.res.write(packets);
     }
   }

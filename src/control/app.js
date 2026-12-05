@@ -1032,7 +1032,7 @@ document.querySelectorAll("[data-copy]").forEach((button) =>
     const text = $(button.dataset.copy).textContent;
     if (text === "…") return;
     await api.copyText(text);
-    showToast(text.startsWith("http") ? "Adresse copiée : collez-la dans OBS." : "Options copiées : collez-les dans « Options FFmpeg » d'OBS.");
+    showToast("Adresse copiée : collez-la dans OBS.");
   })
 );
 

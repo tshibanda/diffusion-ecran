@@ -165,8 +165,10 @@ const obs = createObsServer({
     syncRelayAudio();
     sendToControl("obs", obsInfo());
   },
-  onDirectClient: (variant) => {
-    if (relayWindow && !relayWindow.isDestroyed()) relayWindow.webContents.send("relay:keyframe", variant);
+  onDirectClient: (variant, options = {}) => {
+    if (relayWindow && !relayWindow.isDestroyed()) {
+      relayWindow.webContents.send("relay:keyframe", { variant, preroll: !!options.preroll });
+    }
   },
   onWebmClient: (id, start, format) => {
     if (relayWindow && !relayWindow.isDestroyed()) {

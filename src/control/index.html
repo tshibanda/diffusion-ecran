@@ -173,21 +173,20 @@
           <p class="hint">
             Le rendu de la diffusion (avec le son) est disponible pour OBS sur cet ordinateur.
             Ajoutez une <strong>Source navigateur</strong> (1920 × 1080, cochez « Contrôler
-            l'audio via OBS ») avec cette adresse :
+            l'audio via OBS ») avec cette adresse : c'est elle qui suit l'écran de projection
+            au plus près (environ 0,1 s).
           </p>
           <div class="obs-url">
             <code id="obs-page">…</code>
             <button class="btn small" data-copy="obs-page">Copier</button>
           </div>
-          <p class="hint">ou une <strong>Source média</strong> (décochez « Fichier local ») :</p>
+          <p class="hint">
+            ou une <strong>Source média</strong> (décochez « Fichier local »), un peu plus en
+            retard (son décodeur garde quelques images, réglage interne d'OBS) :
+          </p>
           <div class="obs-url">
             <code id="obs-stream">…</code>
             <button class="btn small" data-copy="obs-stream">Copier</button>
-          </div>
-          <p class="hint">et, pour qu'elle démarre en ½ s au lieu de 5 s, dans « Options FFmpeg » :</p>
-          <div class="obs-url">
-            <code id="obs-ffmpeg-options">analyzeduration=500000</code>
-            <button class="btn small" data-copy="obs-ffmpeg-options">Copier</button>
           </div>
           <div class="obs-options">
             <label class="obs-audio">

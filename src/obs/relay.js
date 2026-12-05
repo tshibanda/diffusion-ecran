@@ -330,7 +330,7 @@ let lastEmitWall = -Infinity;
 
 function emit(timestamp, now) {
   // Toujours croissant (au moins 1 ms d'écart), même après un changement de source.
-  const ts = Math.max(timestamp, lastOutTs + 1000);
+  const ts = Math.max(timestamp, lastOutTs + 1000, prerollAfter + 1000);
   lastOutTs = ts;
   lastEmitWall = now;
   recordStats(now);
@@ -717,6 +717,10 @@ async function ensureVideoEncoder(name) {
   });
 }
 
+const PREROLL_FRAMES = 24;
+// Fin de l'envoi groupé : les images suivantes passent après.
+let prerollAfter = 0;
+
 function encodeDirect(timestamp) {
   const names = activeVariants();
   if (!names.length) return;
@@ -740,6 +744,21 @@ function encodeDirect(timestamp) {
     }
     if (!frame) frame = state.cpu && latest ? new VideoFrame(latest, { timestamp }) : new VideoFrame(canvas, { timestamp });
     state.encoder.encode(frame, { keyFrame });
+    if (keyFrame && state.preroll) {
+      state.preroll = false;
+      prerollAfter = Math.max(prerollAfter, timestamp + PREROLL_FRAMES * 1000);
+      // Connexion d'OBS (/live.ts) : FFmpeg ne commence à jouer qu'après avoir
+      // vu ~20 images, et tout ce qu'il a lu entre-temps reste ensuite du
+      // retard (la Source média joue au rythme réel, sans jamais rattraper) :
+      // 0,7 s sur une vidéo à 30 i/s, 2 s sur une image fixe ou un noir.
+      // Ces images lui sont donc envoyées d'un coup, la même image répétée à
+      // 1 ms d'écart : OBS démarre aussitôt, sans retard sur l'écran.
+      for (let i = 1; i <= PREROLL_FRAMES; i++) {
+        const copy = new VideoFrame(frame, { timestamp: timestamp + i * 1000 });
+        state.encoder.encode(copy, { keyFrame: false });
+        copy.close();
+      }
+    }
   }
   if (frame) frame.close();
 }
@@ -813,8 +832,12 @@ function stopDirect() {
 }
 
 // Nouveau client OBS : il doit commencer par une image clé.
-api.onRelayKeyframe((variant) => {
-  for (const name of variant ? [variant] : ["main", "vp8"]) variants[name].needKey = true;
+api.onRelayKeyframe((request) => {
+  const { variant, preroll } = typeof request === "object" && request ? request : { variant: request };
+  for (const name of variant ? [variant] : ["main", "vp8"]) {
+    variants[name].needKey = true;
+    if (preroll) variants[name].preroll = true;
+  }
 });
 
 // --- Messages de l'application --------------------------------------------------------
